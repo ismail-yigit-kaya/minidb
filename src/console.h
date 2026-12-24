@@ -2,7 +2,7 @@
 #include <optional>
 #include <string>
 
-// Konsol farklarını gizler: her yerde UTF-8 metin okunur ve yazılır.
+// Hides console differences: text is read and written as UTF-8 everywhere.
 void setupConsole();
 bool inputIsConsole();
-std::optional<std::string> readLine();  // girişin sonunda boş döner
+std::optional<std::string> readLine();  // returns empty at end of input

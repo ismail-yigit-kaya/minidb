@@ -3,11 +3,11 @@
 #include <string_view>
 #include <vector>
 
-// Satır satır gelen girişi ';' ile biten komutlara böler. Tırnak içindeki ';' bölmez.
+// Splits input that arrives line by line into statements ending in ';'. A ';' inside quotes does not split.
 class StatementSplitter {
 public:
     std::vector<std::string> feed(std::string_view line);
-    bool pending() const;  // yarım kalmış komut var mı
+    bool pending() const;  // is there an unfinished statement
     void clear();
 
 private:

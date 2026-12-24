@@ -1,4 +1,4 @@
-// Ölçümler. Kullanım: minidb_bench [klasör]
+// Benchmarks. Usage: minidb_bench [directory]
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -9,7 +9,7 @@
 
 using Clock = std::chrono::steady_clock;
 
-// İşi üç kez ölçer ve ortancayı verir (saniyedeki işlem sayısı).
+// Measures the work three times and returns the median (operations per second).
 template <typename Work>
 static double perSecond(int operations, Work work) {
     std::vector<double> rates;
@@ -33,28 +33,28 @@ int main(int argc, char** argv) {
     constexpr int kRows = 100000;
     {
         Database db(path);
-        db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, ad TEXT)");
+        db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, name TEXT)");
         std::mt19937 random(1);
         const auto start = Clock::now();
         db.execute("BEGIN");
         for (int i = 0; i < kRows; i++)
             db.execute("INSERT INTO t VALUES (" + std::to_string(i) + "," + std::to_string(i * 7919LL % kRows) +
-                       ",'isim " + std::to_string(i) + "')");
+                       ",'name " + std::to_string(i) + "')");
         db.execute("COMMIT");
         const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
-        std::printf("toplu_ekleme %.0f\n", kRows / seconds);
+        std::printf("bulk_insert %.0f\n", kRows / seconds);
 
         const auto lookup = [&](const char* column) {
-            const auto r = db.execute(std::string("SELECT ad FROM t WHERE ") + column + " = " +
+            const auto r = db.execute(std::string("SELECT name FROM t WHERE ") + column + " = " +
                                       std::to_string(random() % kRows));
             if (r.rows.size() != 1) std::abort();
         };
-        std::printf("anahtarla_arama %.0f\n", perSecond(50000, [&] { lookup("id"); }));
-        std::printf("tam_tarama %.1f\n", perSecond(20, [&] { lookup("n"); }));
+        std::printf("primary_key_lookup %.0f\n", perSecond(50000, [&] { lookup("id"); }));
+        std::printf("full_scan %.1f\n", perSecond(20, [&] { lookup("n"); }));
         db.execute("CREATE INDEX i ON t (n)");
-        std::printf("indeksle_arama %.0f\n", perSecond(50000, [&] { lookup("n"); }));
+        std::printf("index_lookup %.0f\n", perSecond(50000, [&] { lookup("n"); }));
         int next = kRows;
-        std::printf("tekli_commit %.0f\n", perSecond(300, [&] {
+        std::printf("single_commit %.0f\n", perSecond(300, [&] {
                         db.execute("INSERT INTO t VALUES (" + std::to_string(next++) + ",0,'x')");
                     }));
     }

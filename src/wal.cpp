@@ -9,7 +9,7 @@ constexpr uint32_t kPageRecord = 0x50474D44;    // "DMGP"
 constexpr uint32_t kCommitRecord = 0x434F4D44;  // "DMOC"
 constexpr size_t kHeaderSize = 16;
 
-// FNV-1a: basit bir sağlama toplamı. Kaza sonucu bozulmayı yakalar, saldırıya karşı değildir.
+// FNV-1a: a simple checksum. Detects accidental corruption, not deliberate tampering.
 uint64_t hashBytes(uint64_t h, const uint8_t* data, size_t length) {
     for (size_t i = 0; i < length; i++) h = (h ^ data[i]) * 1099511628211ull;
     return h;
@@ -18,7 +18,7 @@ uint64_t hashBytes(uint64_t h, const uint8_t* data, size_t length) {
 
 std::map<PageId, Page> Wal::recover() {
     std::map<PageId, Page> committed;
-    std::map<PageId, Page> current;  // onay kaydını henüz görmediğimiz işlem
+    std::map<PageId, Page> current;  // transaction whose commit record we have not seen yet
     const uint64_t fileSize = file_->size();
     uint64_t position = 0;
     uint64_t checksum = kSeed;

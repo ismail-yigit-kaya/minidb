@@ -11,18 +11,18 @@ struct Page {
     uint8_t bytes[kPageSize] = {};
 };
 
-// Write-ahead log: değişen sayfalar veri dosyasından ÖNCE buraya yazılır.
+// Write-ahead log: changed pages are written here BEFORE they reach the data file.
 //
-// Kayıt: tür (4) | sayfa no (4) | sağlama toplamı (8) | [sayfa içeriği (4096)]
-// Her toplam bir öncekini de kapsar, böylece zincir ilk bozuk kayıtta kopar.
+// Record: type (4) | page number (4) | checksum (8) | [page content (4096)]
+// Each checksum also covers the previous one, so the chain breaks at the first damaged record.
 class Wal {
 public:
     explicit Wal(std::unique_ptr<File> file) : file_(std::move(file)) {}
 
-    // Onay kaydı tam olan işlemlerin sayfalarını (son halleriyle) verir.
+    // Returns the final pages of the transactions whose commit record is intact.
     std::map<PageId, Page> recover();
 
-    // Bütün sayfaları ve onay kaydını yazar. Dönerse veri diskte kalıcıdır.
+    // Writes all pages and the commit record. Once it returns, the data is durable on disk.
     void commit(const std::vector<std::pair<PageId, const Page*>>& pages);
     void reset();
     uint64_t size() const { return end_; }

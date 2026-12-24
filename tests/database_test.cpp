@@ -8,8 +8,8 @@ using namespace std::string_literals;
 
 static std::unique_ptr<Database> sample() {
     auto db = Database::inMemory();
-    db->execute("CREATE TABLE ogrenci (id INTEGER PRIMARY KEY, ad TEXT, puan INTEGER)");
-    db->execute("INSERT INTO ogrenci VALUES (1,'Ayşe',90),(2,'Can',75),(3,'Ece',NULL)");
+    db->execute("CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT, score INTEGER)");
+    db->execute("INSERT INTO students VALUES (1,'Ayşe',90),(2,'Can',75),(3,'Ece',NULL)");
     return db;
 }
 static int64_t number(Database& db, const std::string& sql) {
@@ -19,107 +19,107 @@ static std::string plan(Database& db, const std::string& sql, size_t line = 0) {
     return std::get<std::string>(db.execute("EXPLAIN " + sql).rows.at(line).at(0));
 }
 
-TEST_CASE("select, null ve sıralama") {
+TEST_CASE("select, null and ordering") {
     auto db = sample();
-    CHECK(db->execute("SELECT ad FROM ogrenci WHERE puan > 80").rows == std::vector<Row>{{"Ayşe"s}});
-    CHECK(db->execute("SELECT * FROM ogrenci WHERE puan = NULL").rows.empty());
-    CHECK(number(*db, "SELECT id FROM ogrenci WHERE puan IS NULL") == 3);
-    CHECK(number(*db, "SELECT COUNT(*) FROM ogrenci WHERE puan IS NOT NULL OR id = 3") == 3);
-    CHECK(number(*db, "SELECT id FROM ogrenci ORDER BY puan DESC LIMIT 1") == 1);
-    CHECK(number(*db, "SELECT id FROM ogrenci ORDER BY puan") == 3);
-    CHECK(db->execute("SELECT * FROM ogrenci LIMIT 0").rows.empty());
-    CHECK(db->execute("SELECT * FROM ogrenci LIMIT 2").rows.size() == 2);
-    CHECK(db->execute("SELECT ad, id FROM ogrenci").columns == std::vector<std::string>{"ad", "id"});
+    CHECK(db->execute("SELECT name FROM students WHERE score > 80").rows == std::vector<Row>{{"Ayşe"s}});
+    CHECK(db->execute("SELECT * FROM students WHERE score = NULL").rows.empty());
+    CHECK(number(*db, "SELECT id FROM students WHERE score IS NULL") == 3);
+    CHECK(number(*db, "SELECT COUNT(*) FROM students WHERE score IS NOT NULL OR id = 3") == 3);
+    CHECK(number(*db, "SELECT id FROM students ORDER BY score DESC LIMIT 1") == 1);
+    CHECK(number(*db, "SELECT id FROM students ORDER BY score") == 3);
+    CHECK(db->execute("SELECT * FROM students LIMIT 0").rows.empty());
+    CHECK(db->execute("SELECT * FROM students LIMIT 2").rows.size() == 2);
+    CHECK(db->execute("SELECT name, id FROM students").columns == std::vector<std::string>{"name", "id"});
 }
 
-TEST_CASE("hatalı komut hiçbir değişiklik bırakmaz") {
+TEST_CASE("a failed statement leaves no changes") {
     auto db = sample();
     for (const char* sql :
-         {"INSERT INTO ogrenci VALUES (4,'Deniz',60),(1,'Tekrar',0)", "INSERT INTO ogrenci VALUES ('x','y',1)",
-          "INSERT INTO ogrenci VALUES (NULL,'y',1)", "INSERT INTO ogrenci VALUES (9,'y')",
-          "SELECT yok FROM ogrenci", "SELECT * FROM yok", "SELECT * FROM ogrenci WHERE puan = 'x'",
-          "CREATE TABLE ogrenci (a TEXT)", "UPDATE ogrenci SET id = 9", "UPDATE ogrenci SET puan='x'",
-          "UPDATE ogrenci SET puan=1, puan=2", "COMMIT", "ROLLBACK"})
+         {"INSERT INTO students VALUES (4,'Deniz',60),(1,'Tekrar',0)", "INSERT INTO students VALUES ('x','y',1)",
+          "INSERT INTO students VALUES (NULL,'y',1)", "INSERT INTO students VALUES (9,'y')",
+          "SELECT missing FROM students", "SELECT * FROM missing", "SELECT * FROM students WHERE score = 'x'",
+          "CREATE TABLE students (a TEXT)", "UPDATE students SET id = 9", "UPDATE students SET score='x'",
+          "UPDATE students SET score=1, score=2", "COMMIT", "ROLLBACK"})
         CHECK_THROWS_AS(db->execute(sql), DbError);
-    CHECK_THROWS_AS(db->execute("INSERT INTO ogrenci VALUES (5,'" + std::string(1000, 'a') + "',1)"), DbError);
-    CHECK(number(*db, "SELECT COUNT(*) FROM ogrenci") == 3);
-    CHECK(number(*db, "SELECT COUNT(*) FROM ogrenci WHERE id = 9") == 0);
+    CHECK_THROWS_AS(db->execute("INSERT INTO students VALUES (5,'" + std::string(1000, 'a') + "',1)"), DbError);
+    CHECK(number(*db, "SELECT COUNT(*) FROM students") == 3);
+    CHECK(number(*db, "SELECT COUNT(*) FROM students WHERE id = 9") == 0);
     db->verify();
 }
 
-TEST_CASE("update ve delete") {
+TEST_CASE("update and delete") {
     auto db = sample();
-    CHECK(db->execute("UPDATE ogrenci SET puan = 100 WHERE id = 2").affected == 1);
-    CHECK(number(*db, "SELECT puan FROM ogrenci WHERE id = 2") == 100);
-    CHECK(db->execute("UPDATE ogrenci SET id = 9 WHERE id = 1").affected == 1);
-    CHECK(db->execute("SELECT ad FROM ogrenci WHERE id = 9").rows == std::vector<Row>{{"Ayşe"s}});
-    CHECK(db->execute("DELETE FROM ogrenci WHERE puan < 95").affected == 1);
-    CHECK(db->execute("DELETE FROM ogrenci").affected == 2);
+    CHECK(db->execute("UPDATE students SET score = 100 WHERE id = 2").affected == 1);
+    CHECK(number(*db, "SELECT score FROM students WHERE id = 2") == 100);
+    CHECK(db->execute("UPDATE students SET id = 9 WHERE id = 1").affected == 1);
+    CHECK(db->execute("SELECT name FROM students WHERE id = 9").rows == std::vector<Row>{{"Ayşe"s}});
+    CHECK(db->execute("DELETE FROM students WHERE score < 95").affected == 1);
+    CHECK(db->execute("DELETE FROM students").affected == 2);
     db->verify();
 }
 
-TEST_CASE("işlemler: commit, rollback ve hata") {
+TEST_CASE("transactions: commit, rollback and errors") {
     auto db = sample();
     db->execute("BEGIN");
-    db->execute("DELETE FROM ogrenci");
-    db->execute("CREATE TABLE gecici (a TEXT)");
+    db->execute("DELETE FROM students");
+    db->execute("CREATE TABLE temporary (a TEXT)");
     db->execute("ROLLBACK");
-    CHECK(number(*db, "SELECT COUNT(*) FROM ogrenci") == 3);
-    CHECK_THROWS_AS(db->execute("SELECT * FROM gecici"), DbError);
+    CHECK(number(*db, "SELECT COUNT(*) FROM students") == 3);
+    CHECK_THROWS_AS(db->execute("SELECT * FROM temporary"), DbError);
 
     db->execute("BEGIN");
-    db->execute("DELETE FROM ogrenci WHERE id = 1");
+    db->execute("DELETE FROM students WHERE id = 1");
     db->execute("COMMIT");
-    CHECK(number(*db, "SELECT COUNT(*) FROM ogrenci") == 2);
+    CHECK(number(*db, "SELECT COUNT(*) FROM students") == 2);
 
     db->execute("BEGIN");
-    db->execute("DELETE FROM ogrenci");
+    db->execute("DELETE FROM students");
     CHECK_THROWS_AS(db->execute("SELEC"), DbError);
     CHECK_FALSE(db->inTransaction());
-    CHECK(number(*db, "SELECT COUNT(*) FROM ogrenci") == 2);
+    CHECK(number(*db, "SELECT COUNT(*) FROM students") == 2);
     db->verify();
 }
 
-TEST_CASE("birincil anahtarsız tablo ve drop table") {
+TEST_CASE("table without a primary key, and drop table") {
     auto db = Database::inMemory();
-    db->execute("CREATE TABLE notlar (metin TEXT)");
-    db->execute("CREATE INDEX i ON notlar (metin)");
-    for (int i = 0; i < 300; i++) db->execute("INSERT INTO notlar VALUES ('aynı')");
-    CHECK(number(*db, "SELECT COUNT(*) FROM notlar WHERE metin = 'aynı'") == 300);
+    db->execute("CREATE TABLE notes (body TEXT)");
+    db->execute("CREATE INDEX i ON notes (body)");
+    for (int i = 0; i < 300; i++) db->execute("INSERT INTO notes VALUES ('same')");
+    CHECK(number(*db, "SELECT COUNT(*) FROM notes WHERE body = 'same'") == 300);
     CHECK_THROWS_AS(db->execute("CREATE TABLE i (a TEXT)"), DbError);
-    db->execute("DROP TABLE notlar");
+    db->execute("DROP TABLE notes");
     db->verify();
     db->execute("CREATE TABLE i (a TEXT)");
 }
 
-TEST_CASE("planlayıcı doğru yolu seçer") {
+TEST_CASE("the planner picks the right path") {
     auto db = sample();
-    db->execute("CREATE INDEX puan_i ON ogrenci (puan)");
-    CHECK(plan(*db, "SELECT * FROM ogrenci WHERE id = 1") == "PRIMARY KEY SEARCH ogrenci (id = 1)");
-    CHECK(plan(*db, "SELECT * FROM ogrenci WHERE 1 < id AND id <= 3") ==
-          "PRIMARY KEY RANGE ogrenci (id > 1 AND id <= 3)");
-    CHECK(plan(*db, "SELECT * FROM ogrenci WHERE puan = 75 AND id > 0") ==
-          "INDEX SEARCH puan_i ON ogrenci (puan = 75)");
-    CHECK(plan(*db, "SELECT * FROM ogrenci WHERE id = 1 OR puan = 75") == "FULL SCAN ogrenci");
-    CHECK(plan(*db, "SELECT * FROM ogrenci WHERE ad = 'Can'") == "FULL SCAN ogrenci");
-    CHECK(plan(*db, "SELECT * FROM ogrenci ORDER BY ad", 1) == "SORT ad");
+    db->execute("CREATE INDEX score_i ON students (score)");
+    CHECK(plan(*db, "SELECT * FROM students WHERE id = 1") == "PRIMARY KEY SEARCH students (id = 1)");
+    CHECK(plan(*db, "SELECT * FROM students WHERE 1 < id AND id <= 3") ==
+          "PRIMARY KEY RANGE students (id > 1 AND id <= 3)");
+    CHECK(plan(*db, "SELECT * FROM students WHERE score = 75 AND id > 0") ==
+          "INDEX SEARCH score_i ON students (score = 75)");
+    CHECK(plan(*db, "SELECT * FROM students WHERE id = 1 OR score = 75") == "FULL SCAN students");
+    CHECK(plan(*db, "SELECT * FROM students WHERE name = 'Can'") == "FULL SCAN students");
+    CHECK(plan(*db, "SELECT * FROM students ORDER BY name", 1) == "SORT name");
 }
 
 TEST_CASE("join") {
     auto db = sample();
-    db->execute("CREATE TABLE ders (ogrenci_id INTEGER, ad TEXT)");
-    db->execute("INSERT INTO ders VALUES (1,'Fizik'),(1,'Kimya'),(2,'Fizik'),(7,'Boş'),(NULL,'Yok')");
+    db->execute("CREATE TABLE courses (student_id INTEGER, name TEXT)");
+    db->execute("INSERT INTO courses VALUES (1,'Physics'),(1,'Chemistry'),(2,'Physics'),(7,'Unused'),(NULL,'None')");
     const std::string sql =
-        "SELECT ogrenci.ad, ders.ad FROM ders JOIN ogrenci ON ders.ogrenci_id = ogrenci.id ";
-    CHECK(plan(*db, sql, 1) == "NESTED LOOP PRIMARY KEY SEARCH ogrenci (id = ders.ogrenci_id)");
-    CHECK(db->execute(sql + "WHERE ders.ad = 'Fizik'").rows ==
-          std::vector<Row>{{"Ayşe"s, "Fizik"s}, {"Can"s, "Fizik"s}});
+        "SELECT students.name, courses.name FROM courses JOIN students ON courses.student_id = students.id ";
+    CHECK(plan(*db, sql, 1) == "NESTED LOOP PRIMARY KEY SEARCH students (id = courses.student_id)");
+    CHECK(db->execute(sql + "WHERE courses.name = 'Physics'").rows ==
+          std::vector<Row>{{"Ayşe"s, "Physics"s}, {"Can"s, "Physics"s}});
     CHECK(db->execute(sql + "LIMIT 2").rows.size() == 2);
-    CHECK_THROWS_AS(db->execute("SELECT ad FROM ders JOIN ogrenci ON ogrenci_id = id"), DbError);
-    CHECK_THROWS_AS(db->execute("SELECT * FROM ders JOIN ders ON ad = ad"), DbError);
+    CHECK_THROWS_AS(db->execute("SELECT name FROM courses JOIN students ON student_id = id"), DbError);
+    CHECK_THROWS_AS(db->execute("SELECT * FROM courses JOIN courses ON name = name"), DbError);
 }
 
-TEST_CASE("indeksli tablo, indekssiz tabloyla aynı sonucu verir") {
+TEST_CASE("indexed and unindexed tables give the same results") {
     auto db = Database::inMemory();
     db->execute("CREATE TABLE a (id INTEGER PRIMARY KEY, n INTEGER, t TEXT)");
     db->execute("CREATE TABLE b (id INTEGER, n INTEGER, t TEXT)");

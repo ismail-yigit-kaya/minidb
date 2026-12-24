@@ -7,7 +7,7 @@
 
 #include "value.h"
 
-// Parser'ın ürettiği, Database'in çalıştırdığı komut yapıları.
+// Statement structures produced by the Parser and executed by the Database.
 
 enum class ColumnType { Integer, Text };
 
@@ -17,7 +17,7 @@ struct ColumnDef {
     bool primaryKey = false;
 };
 
-// "tablo.sutun" veya yalnızca "sutun" (o zaman table boştur).
+// "table.column" or just "column" (table is then empty).
 struct ColumnName {
     std::string table;
     std::string name;
@@ -26,14 +26,14 @@ struct ColumnName {
 enum class ExprKind { Literal, Column, Compare, And, Or, IsNull, IsNotNull };
 enum class CompareOp { Eq, Ne, Lt, Le, Gt, Ge };
 
-// WHERE koşulu bir ağaçtır: a = 1 AND b > 2 -> And(Compare, Compare)
+// A WHERE condition is a tree: a = 1 AND b > 2 -> And(Compare, Compare)
 struct Expr {
     ExprKind kind;
     Value literal;                      // Literal
     ColumnName column;                  // Column
-    size_t columnIndex = 0;             // Column: satırdaki yeri, resolveExpr doldurur
+    size_t columnIndex = 0;             // Column: position in the row, filled in by resolveExpr
     CompareOp op = CompareOp::Eq;       // Compare
-    std::unique_ptr<Expr> left, right;  // IsNull ve IsNotNull yalnızca left kullanır
+    std::unique_ptr<Expr> left, right;  // IsNull and IsNotNull use only left
 };
 using ExprPtr = std::unique_ptr<Expr>;
 
@@ -47,7 +47,7 @@ struct JoinClause { std::string table; ExprPtr on; };
 struct SelectStmt {
     std::string table;
     std::optional<JoinClause> join;
-    std::vector<ColumnName> columns;  // boşsa bütün sütunlar (*)
+    std::vector<ColumnName> columns;  // empty means all columns (*)
     bool countStar = false;
     ExprPtr where;
     std::optional<OrderBy> orderBy;

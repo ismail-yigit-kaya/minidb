@@ -4,10 +4,10 @@
 
 #include "ast.h"
 
-// SQL üç değerli mantık kullanır: NULL ile karşılaştırmanın sonucu "bilinmiyor"dur.
+// SQL uses three-valued logic: comparing with NULL yields "unknown".
 enum class Truth { False, True, Unknown };
 
-// Koşulun üzerinde çalıştığı satırın bir sütunu. JOIN'de iki tablonun sütunları art arda dizilir.
+// A column of the row a condition runs on. In a JOIN, the columns of both tables are placed one after another.
 struct BoundColumn {
     std::string table;
     std::string name;
@@ -16,9 +16,9 @@ struct BoundColumn {
 
 size_t resolveColumn(const ColumnName& name, const std::vector<BoundColumn>& columns);
 
-// Sütun adlarını satırdaki yerlerine bağlar ve türleri denetler. Hatada DbError fırlatır.
+// Binds column names to row positions and checks types. Throws DbError on failure.
 void resolveExpr(Expr& e, const std::vector<BoundColumn>& columns);
 
-// Sabitin veya sütunun değerini verir.
+// Returns the value of a literal or a column.
 const Value& operandValue(const Expr& e, const Row& row);
 Truth evaluate(const Expr& e, const Row& row);

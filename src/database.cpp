@@ -19,20 +19,20 @@ std::vector<BoundColumn> bind(const Table& t) {
 
 void checkValue(const ColumnDef& column, const Value& v) {
     if (isNull(v)) {
-        if (column.primaryKey) throw DbError("PRIMARY KEY NULL olamaz: " + column.name);
+        if (column.primaryKey) throw DbError("PRIMARY KEY cannot be NULL: " + column.name);
         return;
     }
     const ColumnType actual = std::holds_alternative<int64_t>(v) ? ColumnType::Integer : ColumnType::Text;
     if (actual != column.type)
-        throw DbError(column.name + " sütunu " + (column.type == ColumnType::Integer ? "INTEGER" : "TEXT") +
-                      " değer bekliyor");
+        throw DbError("column " + column.name + " expects " +
+                      (column.type == ColumnType::Integer ? "INTEGER" : "TEXT") + " values");
 }
 
 std::string indexKey(const Value& v, int64_t rowId) { return encodeKey(v) + encodeRowId(rowId); }
 }  // namespace
 
 Database::Database(const std::filesystem::path& path, PagerOptions options) {
-    // Önce veri dosyası açılır: kilidi WAL'ı da korur.
+    // Open the data file first: its lock also protects the WAL.
     auto data = openFile(path);
     auto wal = openFile(walPath(path));
     pager_ = std::make_unique<Pager>(std::move(data), std::move(wal), options);
@@ -57,9 +57,9 @@ void Database::initialize() {
     loadCatalog();
 }
 
-// Katalog da bir B+ ağacıdır: anahtar ad, değer ise tablonun veya indeksin tanımıdır.
-//   tablo:  ["table", kök, (sütun adı, tür, birincil anahtar mı)...]
-//   indeks: ["index", kök, tablo adı, sütun numarası]
+// The catalog is a B+ tree too: the key is the name, the value is the table or index definition.
+//   table: ["table", root, (column name, type, is primary key)...]
+//   index: ["index", root, table name, column number]
 void Database::loadCatalog() {
     tables_.clear();
     std::vector<std::pair<std::string, Row>> indexes;
@@ -91,12 +91,12 @@ void Database::loadCatalog() {
 
 Table& Database::table(const std::string& name) {
     const auto it = tables_.find(name);
-    if (it == tables_.end()) throw DbError("tablo bulunamadı: " + name);
+    if (it == tables_.end()) throw DbError("table not found: " + name);
     return it->second;
 }
 
 void Database::requireFreeName(const std::string& name) {
-    if (catalog().get(name)) throw DbError("bu ad zaten kullanılıyor: " + name);
+    if (catalog().get(name)) throw DbError("name already in use: " + name);
 }
 
 Result Database::execute(std::string_view sql) {
@@ -112,12 +112,12 @@ Result Database::execute(std::string_view sql) {
             return {};
         }
         if (std::holds_alternative<RollbackStmt>(statement)) {
-            if (!wasOpen) throw DbError("açık işlem yok");
+            if (!wasOpen) throw DbError("no open transaction");
             pager_->rollback();
             loadCatalog();
             return {};
         }
-        // BEGIN yoksa her komut kendi başına bir işlemdir.
+        // Without BEGIN, every statement is its own transaction.
         if (!wasOpen) pager_->begin();
         Result result = run(statement);
         if (!wasOpen) pager_->commit();
@@ -128,7 +128,7 @@ Result Database::execute(std::string_view sql) {
             if (!pager_->failed()) loadCatalog();
         }
         const std::string message = error.what();
-        throw DbError(wasOpen && !pager_->failed() ? message + " (açık işlem geri alındı)" : message);
+        throw DbError(wasOpen && !pager_->failed() ? message + " (the open transaction was rolled back)" : message);
     }
 }
 
@@ -141,7 +141,7 @@ Result Database::run(Statement& statement) {
     if (auto* s = std::get_if<ExplainStmt>(&statement)) return select(s->select, true);
     if (auto* s = std::get_if<UpdateStmt>(&statement)) return update(*s);
     if (auto* s = std::get_if<DeleteStmt>(&statement)) return remove(*s);
-    throw DbError("desteklenmeyen komut");
+    throw DbError("unsupported statement");
 }
 
 Result Database::createTable(const CreateTableStmt& s) {
@@ -194,7 +194,7 @@ Result Database::dropTable(const DropTableStmt& s) {
 void Database::addRow(const Table& t, int64_t rowId, const Row& row) {
     BTree tree(*pager_, t.root);
     const std::string key = encodeRowId(rowId);
-    if (tree.get(key)) throw DbError("bu PRIMARY KEY zaten var: " + std::to_string(rowId));
+    if (tree.get(key)) throw DbError("PRIMARY KEY already exists: " + std::to_string(rowId));
     tree.put(key, encodeRow(row));
     for (const Index& index : t.indexes)
         BTree(*pager_, index.root).put(indexKey(row[index.column], rowId), "");
@@ -208,14 +208,14 @@ void Database::removeRow(const Table& t, int64_t rowId, const Row& row) {
 
 Result Database::insert(InsertStmt& s) {
     const Table& t = table(s.table);
-    // PRIMARY KEY yoksa satır numarasını biz veririz: en büyük numara + 1.
+    // Without a PRIMARY KEY we assign the row number: largest number + 1.
     int64_t last = 0;
     if (!t.primaryKey)
         if (const auto key = BTree(*pager_, t.root).lastKey()) last = decodeRowId(*key);
     for (const Row& row : s.rows) {
         if (row.size() != t.columns.size())
-            throw DbError(t.name + " tablosunda " + std::to_string(t.columns.size()) + " sütun var, " +
-                          std::to_string(row.size()) + " değer verildi");
+            throw DbError("table " + t.name + " has " + std::to_string(t.columns.size()) + " columns, but " +
+                          std::to_string(row.size()) + " values were given");
         for (size_t i = 0; i < row.size(); i++) checkValue(t.columns[i], row[i]);
         addRow(t, t.primaryKey ? std::get<int64_t>(row[*t.primaryKey]) : ++last, row);
     }
@@ -234,7 +234,7 @@ void Database::scan(const Table& t, const AccessPath& path, const Row& outer, co
         return;
     }
 
-    // Sınırları baytlara çevir. NULL ile karşılaştırma hiçbir satırı seçmez.
+    // Convert the bounds to bytes. Comparing with NULL selects no rows.
     const bool byIndex = path.kind == AccessPath::Kind::Index;
     std::string low, high;
     const auto encode = [&](const Expr* e, std::string& out) {
@@ -246,18 +246,18 @@ void Database::scan(const Table& t, const AccessPath& path, const Row& outer, co
     };
     if (!encode(path.equal ? path.equal : path.low, low)) return;
     if (!encode(path.equal ? path.equal : path.high, high)) return;
-    // İndekste NULL'lar en baştadır; yalnızca üst sınır varsa onları atla.
+    // NULLs come first in an index; skip them when there is only an upper bound.
     if (byIndex && low.empty()) low = std::string(1, '\x01');
 
     BTree searched(*pager_, byIndex ? path.index->root : t.root);
     for (auto c = searched.seek(low); c.valid(); c.next()) {
-        // İndeks anahtarının sonunda satır numarası var, bu yüzden yalnızca baş kısmı karşılaştırılır.
+        // Index keys end with the row number, so only the leading part is compared.
         if (!high.empty() && c.key().substr(0, high.size()) > high) return;
         const int64_t rowId = decodeRowId(c.key());
         Row row;
         if (byIndex) {
             const auto stored = tree.get(encodeRowId(rowId));
-            if (!stored) throw DbError("veritabanı bozuk: indeks olmayan bir satırı gösteriyor");
+            if (!stored) throw DbError("database corrupt: index points to a missing row");
             row = decodeRow(*stored);
         } else {
             row = decodeRow(c.value());
@@ -269,13 +269,13 @@ void Database::scan(const Table& t, const AccessPath& path, const Row& outer, co
 Result Database::select(SelectStmt& s, bool explainOnly) {
     const Table& left = table(s.table);
     const Table* right = s.join ? &table(s.join->table) : nullptr;
-    if (right == &left) throw DbError("bir tablo kendisiyle birleştirilemez");
+    if (right == &left) throw DbError("a table cannot be joined with itself");
 
     std::vector<BoundColumn> columns = bind(left);
     if (right)
         for (const BoundColumn& c : bind(*right)) columns.push_back(c);
 
-    // ON ve WHERE aynı şekilde süzer (INNER JOIN), bu yüzden koşullar tek listede toplanır.
+    // ON and WHERE filter the same way (INNER JOIN), so all conditions go into one list.
     std::vector<const Expr*> conditions;
     if (s.join) {
         resolveExpr(*s.join->on, columns);
@@ -310,7 +310,7 @@ Result Database::select(SelectStmt& s, bool explainOnly) {
         return result;
     }
 
-    // Yalnızca sol tabloyu ilgilendiren koşullar, sağ tabloya hiç inmeden elenir.
+    // Conditions that involve only the left table are checked before touching the right one.
     const auto usesOnlyLeft = [&](const auto& self, const Expr& e) -> bool {
         if (e.kind == ExprKind::Column) return e.columnIndex < left.columns.size();
         return (!e.left || self(self, *e.left)) && (!e.right || self(self, *e.right));
@@ -330,7 +330,7 @@ Result Database::select(SelectStmt& s, bool explainOnly) {
         for (size_t i : selected) out.push_back(row[i]);
         return out;
     };
-    // Sıralama yoksa LIMIT dolunca durabiliriz. false: taramayı bitir.
+    // Without sorting we can stop once LIMIT is reached. false: end the scan.
     const auto accept = [&](const Row& row) {
         if (s.countStar) {
             count++;
@@ -367,7 +367,7 @@ Result Database::select(SelectStmt& s, bool explainOnly) {
     return result;
 }
 
-// Değiştirilecek satırları önce toplar: tararken ağacı değiştirmek gezintiyi bozardı.
+// Collects the rows to change first: modifying the tree during a scan would break the traversal.
 std::vector<std::pair<int64_t, Row>> Database::matchingRows(const Table& t, Expr* where) {
     const std::vector<BoundColumn> columns = bind(t);
     std::vector<const Expr*> conditions;
@@ -390,7 +390,7 @@ Result Database::update(UpdateStmt& s) {
         const size_t column = resolveColumn({"", a.column}, bind(t));
         checkValue(t.columns[column], a.value);
         for (const auto& [other, value] : changes)
-            if (other == column) throw DbError("sütuna iki kez değer verildi: " + a.column);
+            if (other == column) throw DbError("column assigned twice: " + a.column);
         changes.push_back({column, a.value});
     }
     const auto rows = matchingRows(t, s.where.get());
@@ -418,7 +418,7 @@ void Database::verify() {
     std::set<PageId> used = {0};
     const auto mark = [&](PageId id) {
         if (id >= pager_->pageCount() || !used.insert(id).second)
-            throw DbError("veritabanı bozuk: sayfa " + std::to_string(id) + " iki yerde kullanılıyor");
+            throw DbError("database corrupt: page " + std::to_string(id) + " is used twice");
     };
     catalog().check(mark);
     for (const auto& [name, t] : tables_) {
@@ -428,7 +428,7 @@ void Database::verify() {
             rows++;
             for (const Index& index : t.indexes)
                 if (!BTree(*pager_, index.root).get(indexKey(row.at(index.column), rowId)))
-                    throw DbError("veritabanı bozuk: indekste eksik satır: " + index.name);
+                    throw DbError("database corrupt: row missing from index: " + index.name);
             return true;
         });
         for (const Index& index : t.indexes) {
@@ -436,9 +436,9 @@ void Database::verify() {
             tree.check(mark);
             size_t entries = 0;
             for (auto c = tree.first(); c.valid(); c.next()) entries++;
-            if (entries != rows) throw DbError("veritabanı bozuk: indekste fazla kayıt: " + index.name);
+            if (entries != rows) throw DbError("database corrupt: extra entries in index: " + index.name);
         }
     }
     for (PageId id : pager_->freePages()) mark(id);
-    if (used.size() != pager_->pageCount()) throw DbError("veritabanı bozuk: sahipsiz sayfa var");
+    if (used.size() != pager_->pageCount()) throw DbError("database corrupt: orphaned page");
 }

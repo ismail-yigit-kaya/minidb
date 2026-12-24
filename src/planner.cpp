@@ -11,7 +11,7 @@ void splitAnd(const Expr* e, std::vector<const Expr*>& out) {
 }
 
 namespace {
-// 5 < a yerine a > 5 gibi düşünebilmek için işareti ters çevirir.
+// Flips the operator so that 5 < a can be treated as a > 5.
 CompareOp flip(CompareOp op) {
     switch (op) {
         case CompareOp::Lt: return CompareOp::Gt;
@@ -28,7 +28,7 @@ std::string describe(const Expr& e, const std::vector<BoundColumn>& columns) {
     return toDisplay(e.literal);
 }
 
-// Tek bir sütun için koşullardan çıkan eşitlik ve sınırlar.
+// The equality and bounds that the conditions imply for a single column.
 struct Bounds {
     const Expr *equal = nullptr, *low = nullptr, *high = nullptr;
     std::string text;
@@ -49,7 +49,7 @@ Bounds boundsFor(size_t column, size_t firstColumn, const std::vector<const Expr
             if (other.kind == ExprKind::Column && other.columnIndex >= firstColumn) continue;
             const CompareOp op = swapped ? flip(c->op) : c->op;
             const auto addRange = [&](const Expr*& slot, const char* sign) {
-                if (slot) return;  // aynı yönde ikinci sınır: ilki yeter, kalanı koşul eler
+                if (slot) return;  // second bound in the same direction: the first is enough, the condition filters the rest
                 slot = &other;
                 rangeText += (rangeText.empty() ? "" : " AND ") + name + sign + describe(other, columns);
             };
@@ -78,7 +78,7 @@ AccessPath choosePath(const Table& table, size_t firstColumn, const std::vector<
     AccessPath best;
     best.description = "FULL SCAN " + table.name;
     int bestScore = 0;
-    // Eşitlik aralıktan, birincil anahtar indeksten iyidir. İndeks satırı ayrıca aramak zorundadır.
+    // Equality beats a range and a primary key beats an index, which needs an extra lookup for each row.
     const auto consider = [&](const Bounds& b, const Index* index) {
         if (b.score() <= bestScore) return;
         bestScore = b.score();

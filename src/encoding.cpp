@@ -8,7 +8,7 @@ constexpr char kNull = 0, kInteger = 1, kText = 2;
 }
 
 std::string encodeRowId(int64_t id) {
-    // İşaret bitini çevirip büyük baytı başa koyunca negatifler pozitiflerden önce sıralanır.
+    // Flipping the sign bit and storing the high byte first sorts negatives before positives.
     const uint64_t u = static_cast<uint64_t>(id) ^ (1ull << 63);
     std::string s(8, '\0');
     for (int i = 0; i < 8; i++) s[i] = static_cast<char>(u >> (56 - 8 * i));
@@ -16,7 +16,7 @@ std::string encodeRowId(int64_t id) {
 }
 
 int64_t decodeRowId(std::string_view bytes) {
-    if (bytes.size() < 8) throw DbError("veritabanı bozuk: geçersiz anahtar");
+    if (bytes.size() < 8) throw DbError("database corrupt: invalid key");
     uint64_t u = 0;
     for (char c : bytes.substr(bytes.size() - 8)) u = (u << 8) | static_cast<unsigned char>(c);
     return static_cast<int64_t>(u ^ (1ull << 63));
@@ -25,7 +25,7 @@ int64_t decodeRowId(std::string_view bytes) {
 std::string encodeKey(const Value& v) {
     if (const auto* number = std::get_if<int64_t>(&v)) return kInteger + encodeRowId(*number);
     if (const auto* text = std::get_if<std::string>(&v)) {
-        // Metnin sonu 00 00 ile işaretlenir; metindeki 00 baytı 00 FF olarak yazılır.
+        // Text ends with 00 00; a 00 byte inside the text is written as 00 FF.
         std::string s(1, kText);
         for (char c : *text) {
             s += c;
@@ -62,7 +62,7 @@ Row decodeRow(std::string_view bytes) {
     Row row;
     size_t at = 0;
     const auto take = [&](size_t n) {
-        if (n > bytes.size() - at) throw DbError("veritabanı bozuk: geçersiz satır");
+        if (n > bytes.size() - at) throw DbError("database corrupt: invalid row");
         const std::string_view part = bytes.substr(at, n);
         at += n;
         return part;
@@ -77,7 +77,7 @@ Row decodeRow(std::string_view bytes) {
             const uint32_t length = getU32(reinterpret_cast<const uint8_t*>(take(4).data()));
             row.emplace_back(std::string(take(length)));
         } else {
-            throw DbError("veritabanı bozuk: geçersiz satır");
+            throw DbError("database corrupt: invalid row");
         }
     }
     return row;

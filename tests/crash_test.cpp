@@ -7,18 +7,18 @@
 #include "database.h"
 #include "error.h"
 
-// Sahte disk: iki dosyaya yapılan her işlemi sırayla kaydeder. Böylece bilgisayar
-// herhangi bir işlemin ortasında kapansaydı diskte ne kalacağını yeniden kurabiliriz.
+// Fake disk: records every operation on both files in order, so we can rebuild
+// what the disk would hold if the computer had lost power in the middle of any of them.
 namespace {
 struct Operation {
-    int file;  // 0 = veri, 1 = WAL
+    int file;  // 0 = data, 1 = WAL
     enum { Write, Truncate, Sync } kind;
     uint64_t offset;
     std::vector<uint8_t> data;
 };
 struct Disk {
     std::vector<Operation> log;
-    size_t failAt = SIZE_MAX;  // bu numaralı işlem hata verir
+    size_t failAt = SIZE_MAX;  // the operation with this number fails
 };
 
 class RecordingFile : public MemoryFile {
@@ -39,7 +39,7 @@ private:
     Disk& disk_;
     int file_;
     void record(Operation op) {
-        if (disk_.log.size() >= disk_.failAt) throw DbError("sahte disk hatası");
+        if (disk_.log.size() >= disk_.failAt) throw DbError("fake disk error");
         disk_.log.push_back(std::move(op));
     }
 };
@@ -49,13 +49,13 @@ void apply(File& file, const Operation& op, size_t length) {
     if (op.kind == Operation::Truncate) file.truncate(op.offset);
 }
 
-// İlk `cut` işlemden sonra elektrik kesilseydi: sync edilmiş işlemler kesin durur,
-// edilmemiş olanlar rastgele kaybolur, yarım kalır veya aradaki sektörleri eksik yazılır.
+// If power were lost after the first `cut` operations: synced operations survive,
+// while unsynced ones may be lost, cut short or missing a sector in the middle.
 void crash(const Disk& disk, size_t cut, std::mt19937& random, File& data, File& wal) {
     size_t durable[2] = {0, 0};
     for (size_t i = 0; i < cut; i++)
         if (disk.log[i].kind == Operation::Sync) durable[disk.log[i].file] = i;
-    const unsigned mode = random() % 3;  // 0: hepsi ulaştı, 1: hiçbiri ulaşmadı, 2: karışık
+    const unsigned mode = random() % 3;  // 0: all arrived, 1: none arrived, 2: mixed
     for (size_t i = 0; i < cut; i++) {
         const Operation& op = disk.log[i];
         size_t length = op.data.size();
@@ -64,7 +64,7 @@ void crash(const Disk& disk, size_t cut, std::mt19937& random, File& data, File&
             if (mode == 2 && random() % 2) continue;
             if (mode == 2 && random() % 2 && length) length = random() % length;
             if (mode == 2 && random() % 2) {
-                // Disk sektörleri sırasız yazabilir: bir sektör eski halinde (yeni yerse sıfır) kalır.
+                // Disks may write sectors out of order: one sector keeps its old content (zero if new).
                 File& file = op.file == 0 ? data : wal;
                 const size_t hole = length ? random() % length / 512 * 512 : 0;
                 const size_t holeEnd = std::min(hole + 512, length);
@@ -77,17 +77,17 @@ void crash(const Disk& disk, size_t cut, std::mt19937& random, File& data, File&
     }
 }
 
-const PagerOptions kSmall{24, 60 * 1024};  // küçük önbellek ve sık checkpoint, hepsi denensin
+const PagerOptions kSmall{24, 60 * 1024};  // small cache and frequent checkpoints, to exercise everything
 
 std::vector<Row> contents(Database& db) { return db.execute("SELECT * FROM t").rows; }
 
 struct Workload {
     Disk disk;
-    std::vector<std::vector<Row>> states;  // her onaylı işlemden sonraki içerik
-    std::vector<size_t> acknowledged;      // o durumun onaylandığı andaki işlem sayısı
+    std::vector<std::vector<Row>> states;  // content after each committed transaction
+    std::vector<size_t> acknowledged;      // number of disk operations when that state was acknowledged
 };
 
-// Tablo oluşturulduktan sonra rastgele işlemler yapar.
+// Creates the table, then runs random transactions.
 void runWorkload(Workload& w, unsigned seed, int steps) {
     std::mt19937 random(seed);
     Database db(std::make_unique<RecordingFile>(w.disk, 0), std::make_unique<RecordingFile>(w.disk, 1), kSmall);
@@ -122,7 +122,7 @@ void checkRecovered(const Workload& w, size_t cut, std::unique_ptr<File> data, s
     size_t last = 0;
     while (last + 1 < w.acknowledged.size() && w.acknowledged[last + 1] <= cut) last++;
     const auto rows = contents(db);
-    // Onaylanan son durum ya da tam kesinti anında onaylanmakta olan bir sonraki durum.
+    // Either the last acknowledged state or the one being committed at the moment of the crash.
     const bool ok = rows == w.states[last] || (last + 1 < w.states.size() && rows == w.states[last + 1]);
     CHECK(ok);
 }
@@ -132,7 +132,7 @@ void crashEverywhere(unsigned seed) {
     runWorkload(w, seed, 100);
     std::mt19937 random(seed);
     CHECK(w.disk.log.size() > 200);
-    // Senaryo checkpoint'leri de kapsamalı: ilk kurulumdan sonra WAL birkaç kez sıfırlanmış olmalı.
+    // The scenario must include checkpoints: the WAL should be reset several times after setup.
     CHECK(std::count_if(w.disk.log.begin(), w.disk.log.end(),
                         [](const Operation& op) { return op.kind == Operation::Truncate; }) >= 5);
     for (size_t cut = w.acknowledged[0]; cut <= w.disk.log.size(); cut++) {
@@ -144,22 +144,22 @@ void crashEverywhere(unsigned seed) {
 }
 }  // namespace
 
-TEST_CASE("çökme: her disk işleminde kesinti (1)") { crashEverywhere(1); }
-TEST_CASE("çökme: her disk işleminde kesinti (2)") { crashEverywhere(2); }
-TEST_CASE("çökme: her disk işleminde kesinti (3)") { crashEverywhere(3); }
-TEST_CASE("çökme: her disk işleminde kesinti (4)") { crashEverywhere(4); }
+TEST_CASE("crash: power loss at every disk operation (1)") { crashEverywhere(1); }
+TEST_CASE("crash: power loss at every disk operation (2)") { crashEverywhere(2); }
+TEST_CASE("crash: power loss at every disk operation (3)") { crashEverywhere(3); }
+TEST_CASE("crash: power loss at every disk operation (4)") { crashEverywhere(4); }
 
-TEST_CASE("çökme: WAL her bayttan kesilebilir") {
+TEST_CASE("crash: the WAL can be cut at any byte") {
     Disk disk;
     {
-        // Checkpoint olmasın diye yıkıcıyı beklemeden günlüğün o anki halini kullanırız.
+        // Use the log as it is now, before the destructor can run a checkpoint.
         Database db(std::make_unique<RecordingFile>(disk, 0), std::make_unique<RecordingFile>(disk, 1));
         db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
         const size_t before = disk.log.size();
         db.execute("INSERT INTO t VALUES (1)");
         const size_t after = disk.log.size();
         const size_t total = disk.log[before].data.size();
-        CHECK(after == before + 2);  // bir yazma, bir sync
+        CHECK(after == before + 2);  // one write, one sync
         for (size_t length = 0; length <= total; length += (length < 64 || length + 64 > total) ? 1 : 7) {
             auto data = std::make_unique<MemoryFile>(), wal = std::make_unique<MemoryFile>();
             for (size_t i = 0; i < before; i++)
@@ -171,7 +171,7 @@ TEST_CASE("çökme: WAL her bayttan kesilebilir") {
     }
 }
 
-TEST_CASE("çökme: WAL'da tek bir bozuk bayt işlemi geçersiz kılar") {
+TEST_CASE("crash: a single damaged WAL byte invalidates the transaction") {
     Disk disk;
     Database db(std::make_unique<RecordingFile>(disk, 0), std::make_unique<RecordingFile>(disk, 1));
     db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
@@ -189,7 +189,7 @@ TEST_CASE("çökme: WAL'da tek bir bozuk bayt işlemi geçersiz kılar") {
     }
 }
 
-TEST_CASE("çökme: ilk açılış yarıda kesilirse dosya yine açılır") {
+TEST_CASE("crash: the file still opens if its first open was interrupted") {
     Disk disk;
     { Database db(std::make_unique<RecordingFile>(disk, 0), std::make_unique<RecordingFile>(disk, 1)); }
     std::mt19937 random(1);
@@ -202,7 +202,7 @@ TEST_CASE("çökme: ilk açılış yarıda kesilirse dosya yine açılır") {
         }
 }
 
-TEST_CASE("disk hatası: veritabanı kendini kapatır, onaylı veri kalır") {
+TEST_CASE("disk error: the database shuts down and committed data survives") {
     Workload reference;
     runWorkload(reference, 5, 25);
     for (size_t failAt = reference.acknowledged[0]; failAt < reference.disk.log.size(); failAt += 3) {
@@ -220,7 +220,7 @@ TEST_CASE("disk hatası: veritabanı kendini kapatır, onaylı veri kalır") {
     }
 }
 
-TEST_CASE("başka bir dosya veritabanı sanılıp bozulmaz") {
+TEST_CASE("an unrelated file is not mistaken for a database and damaged") {
     for (const size_t size : {size_t{10}, size_t{5000}}) {
         Disk disk;
         auto data = std::make_unique<RecordingFile>(disk, 0);
@@ -231,7 +231,7 @@ TEST_CASE("başka bir dosya veritabanı sanılıp bozulmaz") {
     }
 }
 
-TEST_CASE("gerçek dosya: kalıcılık ve kilit") {
+TEST_CASE("real file: persistence and locking") {
     const auto path = std::filesystem::temp_directory_path() / u8"minidb_testİğ.db";
     const auto clean = [&] {
         std::filesystem::remove(path);

@@ -18,7 +18,7 @@
 #endif
 
 void MemoryFile::read(uint64_t offset, void* data, size_t length) {
-    if (offset + length > data_.size()) throw DbError("dosya beklenenden kısa");
+    if (offset + length > data_.size()) throw DbError("file is shorter than expected");
     std::memcpy(data, data_.data() + offset, length);
 }
 
@@ -30,26 +30,26 @@ void MemoryFile::write(uint64_t offset, const void* data, size_t length) {
 #ifdef _WIN32
 namespace {
 [[noreturn]] void failWindows(const char* action) {
-    throw DbError(std::string(action) + " (Windows hata kodu " + std::to_string(GetLastError()) + ")");
+    throw DbError(std::string(action) + " (Windows error code " + std::to_string(GetLastError()) + ")");
 }
 
 class WindowsFile : public File {
 public:
     explicit WindowsFile(const std::filesystem::path& path) {
-        // Paylaşım modu 0: başka hiçbir süreç dosyayı aynı anda açamaz.
+        // Share mode 0: no other process can open the file at the same time.
         handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
         if (handle_ == INVALID_HANDLE_VALUE) {
             if (GetLastError() == ERROR_SHARING_VIOLATION)
-                throw DbError("veritabanını başka bir program kullanıyor");
-            failWindows("dosya açılamadı");
+                throw DbError("the database is in use by another program");
+            failWindows("cannot open file");
         }
     }
     ~WindowsFile() override { CloseHandle(handle_); }
 
     uint64_t size() override {
         LARGE_INTEGER s;
-        if (!GetFileSizeEx(handle_, &s)) failWindows("dosya boyutu okunamadı");
+        if (!GetFileSizeEx(handle_, &s)) failWindows("cannot read file size");
         return static_cast<uint64_t>(s.QuadPart);
     }
     void read(uint64_t offset, void* data, size_t length) override {
@@ -59,8 +59,8 @@ public:
             DWORD done = 0;
             const DWORD part = static_cast<DWORD>(std::min<size_t>(length, 1u << 30));
             if (!ReadFile(handle_, p, part, &done, &at) && GetLastError() != ERROR_HANDLE_EOF)
-                failWindows("okuma hatası");
-            if (done == 0) throw DbError("dosya beklenenden kısa");
+                failWindows("read error");
+            if (done == 0) throw DbError("file is shorter than expected");
             p += done, offset += done, length -= done;
         }
     }
@@ -70,7 +70,7 @@ public:
             OVERLAPPED at = position(offset);
             DWORD done = 0;
             const DWORD part = static_cast<DWORD>(std::min<size_t>(length, 1u << 30));
-            if (!WriteFile(handle_, p, part, &done, &at) || done == 0) failWindows("yazma hatası");
+            if (!WriteFile(handle_, p, part, &done, &at) || done == 0) failWindows("write error");
             p += done, offset += done, length -= done;
         }
     }
@@ -78,10 +78,10 @@ public:
         FILE_END_OF_FILE_INFO info;
         info.EndOfFile.QuadPart = static_cast<LONGLONG>(length);
         if (!SetFileInformationByHandle(handle_, FileEndOfFileInfo, &info, sizeof info))
-            failWindows("dosya kısaltılamadı");
+            failWindows("cannot truncate file");
     }
     void sync() override {
-        if (!FlushFileBuffers(handle_)) failWindows("veri diske zorlanamadı");
+        if (!FlushFileBuffers(handle_)) failWindows("cannot sync data to disk");
     }
 
 private:
@@ -108,12 +108,12 @@ class PosixFile : public File {
 public:
     explicit PosixFile(const std::filesystem::path& path) {
         fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-        if (fd_ < 0) failPosix("dosya açılamadı");
+        if (fd_ < 0) failPosix("cannot open file");
         if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
             ::close(fd_);
-            throw DbError("veritabanını başka bir program kullanıyor");
+            throw DbError("the database is in use by another program");
         }
-        // Yeni dosyanın adı da kalıcı olsun diye klasörü diske zorlarız.
+        // Sync the directory so that the name of a new file is durable too.
         const auto parent = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
         const int dir = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC);
         if (dir >= 0) {
@@ -125,7 +125,7 @@ public:
 
     uint64_t size() override {
         struct stat s;
-        if (::fstat(fd_, &s) != 0) failPosix("dosya boyutu okunamadı");
+        if (::fstat(fd_, &s) != 0) failPosix("cannot read file size");
         return static_cast<uint64_t>(s.st_size);
     }
     void read(uint64_t offset, void* data, size_t length) override {
@@ -133,8 +133,8 @@ public:
         while (length > 0) {
             const ssize_t done = ::pread(fd_, p, length, static_cast<off_t>(offset));
             if (done < 0 && errno == EINTR) continue;
-            if (done < 0) failPosix("okuma hatası");
-            if (done == 0) throw DbError("dosya beklenenden kısa");
+            if (done < 0) failPosix("read error");
+            if (done == 0) throw DbError("file is shorter than expected");
             p += done, offset += static_cast<uint64_t>(done), length -= static_cast<size_t>(done);
         }
     }
@@ -143,15 +143,15 @@ public:
         while (length > 0) {
             const ssize_t done = ::pwrite(fd_, p, length, static_cast<off_t>(offset));
             if (done < 0 && errno == EINTR) continue;
-            if (done <= 0) failPosix("yazma hatası");
+            if (done <= 0) failPosix("write error");
             p += done, offset += static_cast<uint64_t>(done), length -= static_cast<size_t>(done);
         }
     }
     void truncate(uint64_t length) override {
-        if (::ftruncate(fd_, static_cast<off_t>(length)) != 0) failPosix("dosya kısaltılamadı");
+        if (::ftruncate(fd_, static_cast<off_t>(length)) != 0) failPosix("cannot truncate file");
     }
     void sync() override {
-        if (::fsync(fd_) != 0) failPosix("veri diske zorlanamadı");
+        if (::fsync(fd_) != 0) failPosix("cannot sync data to disk");
     }
 
 private:

@@ -4,21 +4,21 @@
 #include <memory>
 #include <vector>
 
-// Diskle konuşan en alt katman. Testler bunun yerine sahte bir dosya koyar.
+// The lowest layer, which talks to the disk. Tests replace it with a fake file.
 class File {
 public:
     virtual ~File() = default;
     virtual uint64_t size() = 0;
-    virtual void read(uint64_t offset, void* data, size_t length) = 0;  // eksik okuma hatadır
+    virtual void read(uint64_t offset, void* data, size_t length) = 0;  // a short read is an error
     virtual void write(uint64_t offset, const void* data, size_t length) = 0;
     virtual void truncate(uint64_t length) = 0;
-    virtual void sync() = 0;  // veriyi işletim sistemi önbelleğinden diske zorlar
+    virtual void sync() = 0;  // forces data out of the operating system cache onto the disk
 };
 
-// Dosyayı açar, yoksa oluşturur. Başka bir süreç kullanıyorsa DbError fırlatır.
+// Opens the file, creating it if needed. Throws DbError if another process is using it.
 std::unique_ptr<File> openFile(const std::filesystem::path& path);
 
-// Yalnızca bellekte duran dosya.
+// A file that lives only in memory.
 class MemoryFile : public File {
 public:
     uint64_t size() override { return data_.size(); }

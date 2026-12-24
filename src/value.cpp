@@ -10,7 +10,7 @@ int compareValues(const Value& a, const Value& b) {
         int c = x->compare(std::get<std::string>(b));
         return c < 0 ? -1 : (c > 0 ? 1 : 0);
     }
-    return 0;  // ikisi de NULL
+    return 0;  // both are NULL
 }
 
 std::string toDisplay(const Value& v) {

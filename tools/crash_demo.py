@@ -1,6 +1,6 @@
-"""Çökme demosu: veri yazılırken programı zorla kapatır, sonra onaylanan her satırı arar.
+"""Crash demo: kills the program while it writes, then looks for every acknowledged row.
 
-Kullanım: python tools/crash_demo.py <minidb programı> [--rounds 20]
+Usage: python tools/crash_demo.py <minidb program> [--rounds 20]
 """
 import argparse
 import pathlib
@@ -22,7 +22,7 @@ program = str(pathlib.Path(args.program).resolve())
 def query(db, sql):
     p = subprocess.run([program, str(db)], input=sql.encode(), capture_output=True, timeout=60)
     if p.returncode != 0:
-        sys.exit("HATA: " + p.stderr.decode("utf-8"))
+        sys.exit("ERROR: " + p.stderr.decode("utf-8"))
     return p.stdout.decode("utf-8").split("\n")
 
 
@@ -37,10 +37,10 @@ with tempfile.TemporaryDirectory() as folder:
         acknowledged = next_id
         try:
             while True:
-                p.stdin.write(f"INSERT INTO t VALUES ({acknowledged}, 'satır {acknowledged % 97}');\n".encode())
+                p.stdin.write(f"INSERT INTO t VALUES ({acknowledged}, 'row {acknowledged % 97}');\n".encode())
                 p.stdin.flush()
                 if not p.stdout.readline().endswith(b"\n"):
-                    break  # program öldü, bu satır onaylanmadı
+                    break  # the program died, this row was not acknowledged
                 acknowledged += 1
         except OSError:
             pass
@@ -49,9 +49,9 @@ with tempfile.TemporaryDirectory() as folder:
         time.sleep(0.02)
         lines = [line.strip() for line in query(db, ".check\nSELECT COUNT(*) FROM t;")]
         found = int(lines[2])
-        # Son satır yazılmış ama onayı bize ulaşmamış olabilir.
-        if lines[0] != "Veritabanı sağlam" or found not in (acknowledged, acknowledged + 1):
-            sys.exit(f"HATA: {acknowledged} satır onaylandı, {found} satır bulundu")
-        print(f"{round_no:2}. zorla kapatma: {acknowledged - next_id:4} yeni satır onaylandı, hepsi yerinde")
+        # The last row may have been written without its acknowledgement reaching us.
+        if lines[0] != "Database is intact" or found not in (acknowledged, acknowledged + 1):
+            sys.exit(f"ERROR: {acknowledged} rows acknowledged, {found} rows found")
+        print(f"kill {round_no:2}: {acknowledged - next_id:4} new rows acknowledged, all present")
         next_id = found
-print(f"Kayıp yok: {args.rounds} kapatma, toplam {next_id} satır")
+print(f"No data lost: {args.rounds} kills, {next_id} rows in total")

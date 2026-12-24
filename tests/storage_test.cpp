@@ -13,7 +13,7 @@ static std::unique_ptr<Pager> memoryPager(size_t cachePages = 64) {
                                    PagerOptions{cachePages, 64 * 1024});
 }
 
-TEST_CASE("anahtar kodlaması değerlerin sırasını korur") {
+TEST_CASE("key encoding preserves value order") {
     const std::vector<Value> values = {Value{},      int64_t{INT64_MIN}, int64_t{-1}, int64_t{0},
                                        int64_t{255}, int64_t{256},       INT64_MAX,   ""s,
                                        "\0"s,        "\0a"s,             "a"s,        "a\0"s,
@@ -28,7 +28,7 @@ TEST_CASE("anahtar kodlaması değerlerin sırasını korur") {
     CHECK_THROWS_AS(decodeRow("\x02\xFF\xFF\xFF\xFF"s), DbError);
 }
 
-TEST_CASE("pager: rollback eski hali geri getirir") {
+TEST_CASE("pager: rollback restores the previous content") {
     auto pager = memoryPager();
     pager->begin();
     const PageId id = pager->allocate();
@@ -42,7 +42,7 @@ TEST_CASE("pager: rollback eski hali geri getirir") {
     CHECK(pager->pageCount() == 2);
 }
 
-TEST_CASE("pager: önbellekten büyük işlem hata verir, geri alınabilir") {
+TEST_CASE("pager: a transaction larger than the cache fails and can be rolled back") {
     auto pager = memoryPager(8);
     pager->begin();
     CHECK_THROWS_AS([&] { for (int i = 0; i < 20; i++) pager->allocate(); }(), DbError);
@@ -50,7 +50,7 @@ TEST_CASE("pager: önbellekten büyük işlem hata verir, geri alınabilir") {
     CHECK(pager->pageCount() == 1);
 }
 
-TEST_CASE("btree: std::map ile rastgele karşılaştırma") {
+TEST_CASE("btree: random comparison with std::map") {
     for (unsigned seed = 1; seed <= 6; seed++) {
         CAPTURE(seed);
         std::mt19937 random(seed);
@@ -59,10 +59,10 @@ TEST_CASE("btree: std::map ile rastgele karşılaştırma") {
         BTree tree(*pager, BTree::create(*pager));
         pager->commit();
         std::map<std::string, std::string> model;
-        const size_t maxKey = seed % 2 ? 12 : 400;  // büyük anahtarlar ağacı derinleştirir
+        const size_t maxKey = seed % 2 ? 12 : 400;  // large keys make the tree deeper
 
         for (int step = 0; step < 6000; step++) {
-            // İlk yarıda çoğunlukla ekle, sonra çoğunlukla sil: sayfalar hem bölünür hem boşalır.
+            // Mostly insert in the first half, then mostly delete: pages both split and become empty.
             const bool insert = random() % 10 < (step < 3000 ? 8u : 1u);
             std::string key = std::to_string(random() % 1500);
             key.resize(std::max(key.size(), key.size() * maxKey / 12), 'x');
@@ -73,7 +73,7 @@ TEST_CASE("btree: std::map ile rastgele karşılaştırma") {
                 tree.put(key, value);
                 if (!undo) model[key] = value;
             } else {
-                // Silinecek anahtar çoğunlukla gerçekten var olsun.
+                // Usually pick a key that really exists.
                 const auto it = model.lower_bound(key);
                 if (it != model.end()) key = it->first;
                 CHECK(tree.remove(key) == (model.count(key) > 0));
@@ -82,9 +82,9 @@ TEST_CASE("btree: std::map ile rastgele karşılaştırma") {
             if (undo) pager->rollback();
             else pager->commit();
             if (step % 500 == 499) {
-                size_t pages = 1;  // başlık sayfası
+                size_t pages = 1;  // header page
                 tree.check([&](PageId) { pages++; });
-                CHECK(pages + pager->freePages().size() == pager->pageCount());  // sızan sayfa yok
+                CHECK(pages + pager->freePages().size() == pager->pageCount());  // no leaked pages
                 auto cursor = tree.first();
                 bool same = true;
                 for (const auto& [k, v] : model) {
@@ -109,7 +109,7 @@ TEST_CASE("btree: std::map ile rastgele karşılaştırma") {
     }
 }
 
-TEST_CASE("btree: artan sırayla ekleme sayfaları dolu tutar") {
+TEST_CASE("btree: ascending inserts keep pages full") {
     auto pager = memoryPager(4096);
     pager->begin();
     BTree tree(*pager, BTree::create(*pager));

@@ -6,10 +6,10 @@
 #include "error.h"
 
 namespace {
-constexpr char kMagic[] = "MiniDB\r\n";  // 8 bayt
+constexpr char kMagic[] = "MiniDB\r\n";  // 8 bytes
 constexpr uint32_t kVersion = 1;
 constexpr size_t kVersionAt = 8, kPageCountAt = 12, kFreeHeadAt = 16, kCatalogAt = 20;
-constexpr uint8_t kFreePage = 3;  // 1 ve 2'yi B+ ağacı kullanır
+constexpr uint8_t kFreePage = 3;  // 1 and 2 are used by the B+ tree
 }  // namespace
 
 Pager::Pager(std::unique_ptr<File> data, std::unique_ptr<File> wal, PagerOptions options)
@@ -22,12 +22,12 @@ Pager::~Pager() {
         if (inTransaction_) rollback();
         if (!failed_) checkpoint();
     } catch (...) {
-        // Sorun değil: onaylı veri WAL'da duruyor, sonraki açılış kurtarır.
+        // Not a problem: committed data is in the WAL and the next open recovers it.
     }
 }
 
 void Pager::open() {
-    // Kurtarma: onaylı sayfaları veri dosyasına yaz. Yarıda kesilirse baştan yapmak zararsızdır.
+    // Recovery: write committed pages to the data file. If interrupted, starting over is harmless.
     const auto recovered = wal_.recover();
     if (!recovered.empty()) {
         for (const auto& [id, page] : recovered)
@@ -36,12 +36,12 @@ void Pager::open() {
     }
     const bool isNew = data_->size() == 0;
     if (!isNew) {
-        // WAL'ı sıfırlamadan önce bunun gerçekten bizim dosyamız olduğuna bak.
+        // Before resetting the WAL, make sure this really is our file.
         uint8_t header[kPageSize];
-        if (data_->size() < kPageSize) throw DbError("bu dosya bir MiniDB veritabanı değil");
+        if (data_->size() < kPageSize) throw DbError("this file is not a MiniDB database");
         data_->read(0, header, kPageSize);
-        if (std::memcmp(header, kMagic, 8) != 0) throw DbError("bu dosya bir MiniDB veritabanı değil");
-        if (getU32(header + kVersionAt) != kVersion) throw DbError("desteklenmeyen dosya sürümü");
+        if (std::memcmp(header, kMagic, 8) != 0) throw DbError("this file is not a MiniDB database");
+        if (getU32(header + kVersionAt) != kVersion) throw DbError("unsupported file version");
     }
     wal_.reset();
     if (isNew) {
@@ -57,7 +57,7 @@ void Pager::open() {
 }
 
 void Pager::checkUsable() const {
-    if (failed_) throw DbError("önceki disk hatası yüzünden veritabanı kapalı, yeniden açın");
+    if (failed_) throw DbError("the database is closed after a disk error, reopen it");
 }
 
 void Pager::writeBack(PageId id, Frame& f) {
@@ -65,19 +65,19 @@ void Pager::writeBack(PageId id, Frame& f) {
     f.unsaved = false;
 }
 
-// Önbellek doluysa en uzun süredir kullanılmayan uygun sayfayı atar.
+// When the cache is full, evicts the least recently used page that can be evicted.
 void Pager::makeRoom() {
     if (frames_.size() < options_.cachePages) return;
     for (auto it = recent_.rbegin(); it != recent_.rend(); ++it) {
         const PageId id = *it;
         Frame& f = frames_.at(id);
         if (f.changed || f.page.use_count() > 1) continue;
-        if (f.unsaved) writeBack(id, f);  // güvenli: aynı içerik WAL'da zaten kalıcı
+        if (f.unsaved) writeBack(id, f);  // safe: the same content is already durable in the WAL
         recent_.erase(f.recent);
         frames_.erase(id);
         return;
     }
-    throw DbError("işlem önbelleğe sığmıyor, daha küçük parçalara bölün");
+    throw DbError("the transaction does not fit in the cache, split it into smaller ones");
 }
 
 Pager::Frame& Pager::frame(PageId id, bool fresh) {
@@ -103,7 +103,7 @@ std::shared_ptr<const Page> Pager::read(PageId id) {
 
 std::shared_ptr<Page> Pager::write(PageId id) {
     checkUsable();
-    if (!inTransaction_) throw DbError("işlem dışında yazma");
+    if (!inTransaction_) throw DbError("write outside a transaction");
     Frame& f = frame(id, false);
     if (!f.changed) {
         f.before = std::make_unique<Page>(*f.page);
@@ -118,16 +118,16 @@ PageId Pager::allocate() {
     const PageId reused = getU32(header->bytes + kFreeHeadAt);
     if (reused != 0) {
         const auto page = write(reused);
-        if (page->bytes[0] != kFreePage) throw DbError("veritabanı bozuk: serbest liste");
+        if (page->bytes[0] != kFreePage) throw DbError("database corrupt: free list");
         putU32(header->bytes + kFreeHeadAt, getU32(page->bytes + 4));
         *page = Page{};
         return reused;
     }
     const PageId id = getU32(header->bytes + kPageCountAt);
-    if (id == UINT32_MAX) throw DbError("veritabanı en büyük boyuta ulaştı");
+    if (id == UINT32_MAX) throw DbError("the database has reached its maximum size");
     Frame& f = frame(id, true);
     changed_.push_back(id);
-    f.changed = true;  // before boş kalır: işlemden önce bu sayfa yoktu
+    f.changed = true;  // before stays empty: the page did not exist before the transaction
     putU32(header->bytes + kPageCountAt, id + 1);
     return id;
 }
@@ -143,22 +143,22 @@ void Pager::release(PageId id) {
 
 void Pager::begin() {
     checkUsable();
-    if (inTransaction_) throw DbError("zaten açık bir işlem var");
+    if (inTransaction_) throw DbError("a transaction is already open");
     inTransaction_ = true;
 }
 
 void Pager::commit() {
     checkUsable();
-    if (!inTransaction_) throw DbError("açık işlem yok");
+    if (!inTransaction_) throw DbError("no open transaction");
     if (!changed_.empty()) {
         std::vector<std::pair<PageId, const Page*>> pages;
         for (PageId id : changed_) pages.push_back({id, frames_.at(id).page.get()});
         try {
             wal_.commit(pages);
         } catch (const std::exception& error) {
-            // Kaydın diske ulaşıp ulaşmadığını bilemeyiz. Yeniden açılışta WAL karar verir.
+            // We cannot know whether the record reached the disk. The WAL decides on the next open.
             failed_ = true;
-            throw DbError(std::string("COMMIT sonucu belirsiz, veritabanını yeniden açıp kontrol edin: ") +
+            throw DbError(std::string("COMMIT outcome unknown, reopen the database and check: ") +
                           error.what());
         }
         for (PageId id : changed_) {
@@ -174,7 +174,7 @@ void Pager::commit() {
         try {
             checkpoint();
         } catch (...) {
-            // İşlem kalıcı oldu, bu yüzden COMMIT başarılı sayılır; sonraki komutlar durdurulur.
+            // The transaction is durable, so COMMIT counts as successful; later statements are refused.
             failed_ = true;
         }
     }
@@ -199,11 +199,11 @@ void Pager::rollback() {
 
 void Pager::checkpoint() {
     checkUsable();
-    if (inTransaction_) throw DbError("işlem açıkken checkpoint yapılamaz");
+    if (inTransaction_) throw DbError("cannot checkpoint during a transaction");
     if (wal_.size() == 0) return;
     for (auto& [id, f] : frames_)
         if (f.unsaved) writeBack(id, f);
-    data_->sync();  // WAL ancak veri dosyası kalıcı olduktan sonra silinebilir
+    data_->sync();  // the WAL may be cleared only after the data file is durable
     wal_.reset();
 }
 
@@ -218,7 +218,7 @@ std::vector<PageId> Pager::freePages() {
     while (id != 0) {
         const auto page = read(id);
         if (page->bytes[0] != kFreePage || result.size() >= limit)
-            throw DbError("veritabanı bozuk: serbest liste");
+            throw DbError("database corrupt: free list");
         result.push_back(id);
         id = getU32(page->bytes + 4);
     }

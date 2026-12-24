@@ -15,9 +15,9 @@ static void print(const Result& result) {
             std::cout << '\n';
         }
     } else if (result.affected) {
-        std::cout << *result.affected << " satır etkilendi\n";
+        std::cout << *result.affected << " row(s) affected\n";
     } else {
-        std::cout << "Tamam\n";
+        std::cout << "OK\n";
     }
     std::cout.flush();
 }
@@ -36,20 +36,20 @@ static int runShell(Database& db, bool interactive) {
             try {
                 if (command == ".check") {
                     db.verify();
-                    std::cout << "Veritabanı sağlam" << std::endl;
+                    std::cout << "Database is intact" << std::endl;
                 } else {
                     print(db.execute(command));
                 }
             } catch (const DbError& error) {
-                std::cerr << "Hata: " << error.what() << std::endl;
-                // Betikte devam etmek tehlikeli: kalan komutlar geri alınan işlemin dışında çalışırdı.
+                std::cerr << "Error: " << error.what() << std::endl;
+                // Continuing a script is dangerous: the rest would run outside the transaction that was rolled back.
                 if (!interactive) return 1;
                 break;
             }
         }
     }
     if (splitter.pending()) {
-        std::cerr << "Hata: son komut ';' ile bitmiyor, çalıştırılmadı" << std::endl;
+        std::cerr << "Error: the last statement does not end with ';' and was not executed" << std::endl;
         return 1;
     }
     return 0;
@@ -58,19 +58,19 @@ static int runShell(Database& db, bool interactive) {
 static int run(int argc, const std::filesystem::path& path) {
     setupConsole();
     if (argc > 2) {
-        std::cerr << "Kullanım: minidb [dosya.db]" << std::endl;
+        std::cerr << "Usage: minidb [file.db]" << std::endl;
         return 2;
     }
     try {
         const bool interactive = inputIsConsole();
         const auto db = argc == 2 ? std::make_unique<Database>(path) : Database::inMemory();
         if (interactive) {
-            std::cout << "MiniDB. Komutlar ';' ile biter. Denetim: .check, çıkış: .exit\n";
-            if (argc < 2) std::cout << "Dosya verilmedi: veriler yalnızca bellekte, çıkınca silinir.\n";
+            std::cout << "MiniDB. Statements end with ';'. Verify: .check, quit: .exit\n";
+            if (argc < 2) std::cout << "No file given: data is kept in memory only and is lost on exit.\n";
         }
         return runShell(*db, interactive);
     } catch (const std::exception& error) {
-        std::cerr << "Hata: " << error.what() << std::endl;
+        std::cerr << "Error: " << error.what() << std::endl;
         return 1;
     }
 }

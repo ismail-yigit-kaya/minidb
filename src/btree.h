@@ -6,29 +6,29 @@
 
 #include "pager.h"
 
-constexpr size_t kMaxEntry = 900;  // anahtar + değer sınırı; bir sayfaya en az 4 kayıt sığar
+constexpr size_t kMaxEntry = 900;  // key + value limit; at least 4 entries fit in a page
 
-// Bayt dizisi anahtarları sıralı tutan B+ ağacı. Hem tablolar hem indeksler bunu kullanır.
+// B+ tree that keeps byte-string keys in order. Used for both tables and indexes.
 //
-// Sayfa: tür (1) | boş (1) | kayıt sayısı (2) | bağ (4) | kayıt konumları (2'şer) | kayıtlar
-// Kayıt: anahtar boyu (2) | değer boyu (2) | anahtar | değer
-// Yaprakta bağ = sağdaki yaprak. İç düğümde bağ = en soldaki çocuk, değer = çocuğun sayfa numarası;
-// bir kaydın çocuğunda o kaydın anahtarına eşit veya ondan büyük anahtarlar bulunur.
+// Page: type (1) | unused (1) | entry count (2) | link (4) | entry offsets (2 each) | entries
+// Entry: key length (2) | value length (2) | key | value
+// In a leaf, link = next leaf. In an interior node, link = leftmost child and value = child page number;
+// the child of an entry holds keys greater than or equal to that entry's key.
 class BTree {
 public:
     static PageId create(Pager& pager);
     BTree(Pager& pager, PageId root) : pager_(pager), root_(root) {}
 
-    void put(std::string_view key, std::string_view value);  // varsa üzerine yazar
+    void put(std::string_view key, std::string_view value);  // overwrites an existing entry
     bool remove(std::string_view key);
     std::optional<std::string> get(std::string_view key);
     std::optional<std::string> lastKey();
-    void destroy();  // bütün sayfaları serbest bırakır
+    void destroy();  // releases all pages
 
-    // Ağacın kurallarını denetler, kullandığı her sayfayı bildirir. Bozuksa DbError fırlatır.
+    // Checks the tree invariants and reports every page it uses. Throws DbError if corrupt.
     void check(const std::function<void(PageId)>& onPage);
 
-    // Sıralı gezinti. Gezerken ağacı değiştirmeyin.
+    // Ordered traversal. Do not modify the tree while iterating.
     class Cursor {
     public:
         bool valid() const { return page_ != nullptr; }
@@ -43,7 +43,7 @@ public:
         size_t index_ = 0;
         void skipToEntry();
     };
-    Cursor seek(std::string_view key);  // anahtarı >= key olan ilk kayıt
+    Cursor seek(std::string_view key);  // first entry whose key is >= key
     Cursor first() { return seek({}); }
 
 private:

@@ -8,8 +8,8 @@ enum class TokenKind { Identifier, Number, String, Symbol, End };
 struct Token {
     TokenKind kind;
     std::string text;
-    size_t position;  // SQL metnindeki bayt konumu, hata mesajları için
+    size_t position;  // byte position in the SQL text, for error messages
 };
 
-// SQL metnini parçalara ayırır. Son parça her zaman End'dir.
+// Splits SQL text into tokens. The last token is always End.
 std::vector<Token> tokenize(std::string_view sql);

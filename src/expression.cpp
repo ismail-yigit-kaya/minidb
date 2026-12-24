@@ -9,15 +9,15 @@ size_t resolveColumn(const ColumnName& name, const std::vector<BoundColumn>& col
     for (size_t i = 0; i < columns.size(); i++) {
         if (columns[i].name != name.name) continue;
         if (!name.table.empty() && columns[i].table != name.table) continue;
-        if (found) throw DbError("sütun adı belirsiz, tablo.sütun yazın: " + name.name);
+        if (found) throw DbError("ambiguous column name, use table.column: " + name.name);
         found = i;
     }
     if (!found)
-        throw DbError("sütun bulunamadı: " + (name.table.empty() ? "" : name.table + ".") + name.name);
+        throw DbError("column not found: " + (name.table.empty() ? "" : name.table + ".") + name.name);
     return *found;
 }
 
-// Sabit NULL'ın türü yoktur, her sütunla karşılaştırılabilir.
+// A literal NULL has no type and can be compared with any column.
 static std::optional<ColumnType> typeOf(const Expr& e, const std::vector<BoundColumn>& columns) {
     if (e.kind == ExprKind::Column) return columns[e.columnIndex].type;
     if (std::holds_alternative<int64_t>(e.literal)) return ColumnType::Integer;
@@ -32,7 +32,7 @@ void resolveExpr(Expr& e, const std::vector<BoundColumn>& columns) {
     if (e.kind == ExprKind::Compare) {
         const auto left = typeOf(*e.left, columns);
         const auto right = typeOf(*e.right, columns);
-        if (left && right && *left != *right) throw DbError("INTEGER ile TEXT karşılaştırılamaz");
+        if (left && right && *left != *right) throw DbError("cannot compare INTEGER with TEXT");
     }
 }
 
@@ -76,5 +76,5 @@ Truth evaluate(const Expr& e, const Row& row) {
         }
         default: break;
     }
-    throw DbError("geçersiz koşul");
+    throw DbError("invalid condition");
 }

@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
-option(MINIDB_SANITIZE "Bellek ve tanımsız davranış denetimi (GCC/Clang)" OFF)
+option(MINIDB_SANITIZE "Memory and undefined behaviour checks (GCC/Clang)" OFF)
 
 if(MSVC)
   add_compile_options(/W4 /utf-8 /permissive-)
@@ -41,7 +41,7 @@ endforeach()
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
-  add_test(NAME kabuk COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/shell_test.py $<TARGET_FILE:minidb>)
-  add_test(NAME surec_oldurme COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/crash_demo.py
+  add_test(NAME shell COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/shell_test.py $<TARGET_FILE:minidb>)
+  add_test(NAME kill_process COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/crash_demo.py
            $<TARGET_FILE:minidb> --rounds 5)
 endif()

@@ -11,9 +11,9 @@ constexpr uint8_t kLeaf = 1, kInterior = 2;
 constexpr size_t kHeader = 8;
 constexpr size_t kMaxHeight = 32;
 
-[[noreturn]] void corrupt() { throw DbError("veritabanı bozuk: geçersiz ağaç sayfası"); }
+[[noreturn]] void corrupt() { throw DbError("database corrupt: invalid tree page"); }
 
-// Sayfayı kopyalamadan okur. Bozuk bir dosya yüzünden sayfa dışına taşmamak için sınırları denetler.
+// Reads a page without copying it. Checks bounds so a corrupt file cannot make us read outside the page.
 struct PageView {
     const uint8_t* p;
     explicit PageView(const Page& page) : p(page.bytes) {
@@ -33,7 +33,7 @@ struct PageView {
     }
     std::string_view key(size_t i) const { return entry(i).first; }
 
-    // 0 = en soldaki çocuk, i = (i-1). kaydın çocuğu
+    // 0 = leftmost child, i = child of entry (i-1)
     PageId child(size_t i) const {
         if (i == 0) return link();
         const std::string_view v = entry(i - 1).second;
@@ -41,7 +41,7 @@ struct PageView {
         return getU32(reinterpret_cast<const uint8_t*>(v.data()));
     }
 
-    // İkili arama: anahtarı >= key olan ilk kaydın yeri
+    // Binary search: position of the first entry whose key is >= key
     size_t lowerBound(std::string_view key) const {
         size_t low = 0, high = count();
         while (low < high) {
@@ -57,7 +57,7 @@ struct PageView {
     }
 };
 
-// Değiştirilecek sayfanın bellekte açılmış hali: aç, değiştir, geri yaz.
+// In-memory form of a page being modified: unpack, change, write back.
 struct Entry { std::string key, value; };
 struct Node {
     bool leaf = true;
@@ -122,7 +122,7 @@ PageId BTree::create(Pager& pager) {
     return id;
 }
 
-// Kökten, anahtarın bulunması gereken yaprağa iner. İstenirse geçtiği yolu kaydeder.
+// Descends from the root to the leaf that should hold the key. Optionally records the path.
 PageId BTree::descend(std::string_view key, std::vector<Step>* path) {
     PageId id = root_;
     for (size_t depth = 0; depth < kMaxHeight; depth++) {
@@ -161,7 +161,7 @@ std::optional<std::string> BTree::lastKey() {
 
 void BTree::put(std::string_view key, std::string_view value) {
     if (key.size() + value.size() > kMaxEntry)
-        throw DbError("kayıt çok büyük: " + std::to_string(key.size() + value.size()) + " bayt, en fazla " +
+        throw DbError("entry too large: " + std::to_string(key.size() + value.size()) + " bytes, the limit is " +
                       std::to_string(kMaxEntry));
     std::vector<Step> path;
     PageId id = descend(key, &path);
@@ -170,11 +170,11 @@ void BTree::put(std::string_view key, std::string_view value) {
                                      [](const Entry& e, std::string_view k) { return e.key < k; });
     if (at != node.entries.end() && at->key == key) at->value = value;
     else node.entries.insert(at, {std::string(key), std::string(value)});
-    // Artan sırayla eklerken yaprağı ortadan bölmek sayfaları yarı boş bırakır.
+    // Splitting in the middle during ascending inserts would leave pages half empty.
     const bool appending = node.link == 0 && node.entries.back().key == key;
 
     while (node.size() > kPageSize) {
-        // Bölme noktası: sol yarı, toplam boyutun yarısını geçince dur.
+        // Split point: stop once the left half exceeds half of the total size.
         size_t split = 0;
         if (node.leaf && appending) {
             split = node.entries.size() - 1;
@@ -193,7 +193,7 @@ void BTree::put(std::string_view key, std::string_view value) {
             right.link = node.link;
             node.link = rightId;
         } else {
-            // İç düğümde ortadaki anahtar yukarı taşınır, sağ düğümde kalmaz.
+            // In an interior node the middle key moves up and does not stay in the right node.
             right.link = decodeChild(node.entries[split].value);
             right.entries.assign(node.entries.begin() + split + 1, node.entries.end());
         }
@@ -201,7 +201,7 @@ void BTree::put(std::string_view key, std::string_view value) {
         save(pager_, rightId, right);
 
         if (path.empty()) {
-            // Kök bölündü. Kökün sayfa numarası değişmesin diye içeriği yeni bir sayfaya taşınır.
+            // The root was split. Its contents move to a new page so the root page number never changes.
             const PageId leftId = pager_.allocate();
             save(pager_, leftId, node);
             node = Node{false, leftId, {{separator, encodeChild(rightId)}}};
@@ -230,9 +230,9 @@ bool BTree::remove(std::string_view key) {
     return true;
 }
 
-// Boşalan yaprağı ağaçtan çıkarır. Az dolu sayfalar birleştirilmez, yalnızca boşlar silinir.
+// Removes an emptied leaf from the tree. Underfull pages are not merged; only empty ones are removed.
 void BTree::unlinkEmptyLeaf(PageId leaf, PageId next, std::vector<Step> path) {
-    // 1. Soldaki komşu yaprak artık silinen yaprağın sağındakini göstermeli.
+    // 1. The left neighbour must now point to the leaf after the removed one.
     for (auto step = path.rbegin(); step != path.rend(); ++step) {
         if (step->child == 0) continue;
         PageId id = PageView(*pager_.read(step->page)).child(step->child - 1);
@@ -246,7 +246,7 @@ void BTree::unlinkEmptyLeaf(PageId leaf, PageId next, std::vector<Step> path) {
         break;
     }
 
-    // 2. Sayfayı üst düğümden çıkar. Üst düğüm çocuksuz kalırsa onu da çıkar.
+    // 2. Remove the page from its parent. If the parent has no children left, remove it too.
     PageId gone = leaf;
     while (true) {
         const Step step = path.back();
@@ -258,7 +258,7 @@ void BTree::unlinkEmptyLeaf(PageId leaf, PageId next, std::vector<Step> path) {
             continue;
         }
         if (parent.entries.empty()) {
-            parent = Node{};  // kökün son çocuğu gitti, ağaç boş
+            parent = Node{};  // the root lost its last child, the tree is empty
         } else if (step.child == 0) {
             parent.link = decodeChild(parent.entries.front().value);
             parent.entries.erase(parent.entries.begin());
@@ -270,7 +270,7 @@ void BTree::unlinkEmptyLeaf(PageId leaf, PageId next, std::vector<Step> path) {
         break;
     }
 
-    // 3. Kökün tek çocuğu kaldıysa ağacı bir kat kısalt.
+    // 3. If the root has a single child left, make the tree one level shorter.
     Node root = load(pager_, root_);
     while (!root.leaf && root.entries.empty()) {
         const PageId only = root.link;
@@ -301,7 +301,7 @@ void BTree::Cursor::next() {
     index_++;
     skipToEntry();
 }
-// Yaprağın sonuna gelindiyse sağdaki yaprağa geçer.
+// Moves to the next leaf when the end of the current one is reached.
 void BTree::Cursor::skipToEntry() {
     while (page_ && index_ >= PageView(*page_).count()) {
         const PageId next = PageView(*page_).link();
@@ -332,7 +332,7 @@ void BTree::checkNode(PageId id, int depth, const std::string* low, const std::s
     }
     if (n.leaf) {
         if (leafDepth == -1) leafDepth = depth;
-        if (leafDepth != depth || (n.entries.empty() && depth > 0)) corrupt();  // bütün yapraklar aynı derinlikte
+        if (leafDepth != depth || (n.entries.empty() && depth > 0)) corrupt();  // all leaves are at the same depth
         leaves.push_back(id);
         return;
     }

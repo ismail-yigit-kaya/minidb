@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-// Sayıları her işlemcide aynı bayt sırasıyla (little-endian) okuyup yazar.
+// Reads and writes integers in the same byte order (little-endian) on every processor.
 inline void putU16(uint8_t* p, uint16_t v) {
     p[0] = static_cast<uint8_t>(v);
     p[1] = static_cast<uint8_t>(v >> 8);

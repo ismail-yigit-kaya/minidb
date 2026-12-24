@@ -8,10 +8,10 @@
 
 namespace {
 
-constexpr int kMaxDepth = 100;        // iç içe parantez sınırı
-constexpr int kMaxConditions = 1000;  // bir koşuldaki karşılaştırma sınırı
+constexpr int kMaxDepth = 100;        // limit on nested parentheses
+constexpr int kMaxConditions = 1000;  // limit on comparisons in one condition
 
-// Yalnızca ASCII harfleri küçültür, UTF-8 harflerine dokunmaz.
+// Lowercases ASCII letters only and leaves UTF-8 letters alone.
 std::string lower(std::string s) {
     for (char& c : s)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -24,7 +24,7 @@ const std::set<std::string> kReserved = {
     "create", "table", "index",  "drop",  "primary", "asc",   "desc",   "begin",  "commit", "rollback",
     "explain"};
 
-// Özyinelemeli iniş: her dil kuralı için bir fonksiyon vardır.
+// Recursive descent: one function per grammar rule.
 class Parser {
 public:
     explicit Parser(std::string_view sql) : tokens_(tokenize(sql)) {}
@@ -32,7 +32,7 @@ public:
     Statement parseStatement() {
         Statement result = statement();
         acceptSymbol(";");
-        if (peek().kind != TokenKind::End) fail("komutun sonu");
+        if (peek().kind != TokenKind::End) fail("end of statement");
         return result;
     }
 
@@ -46,9 +46,9 @@ private:
 
     [[noreturn]] void fail(const std::string& expected) const {
         const Token& t = peek();
-        const std::string found = t.kind == TokenKind::End ? "komut bitti" : "'" + t.text + "' bulundu";
-        throw DbError("sözdizimi hatası (konum " + std::to_string(t.position) + "): " + expected +
-                      " bekleniyordu, " + found);
+        const std::string found = t.kind == TokenKind::End ? "the statement ended" : "'" + t.text + "' was found";
+        throw DbError("syntax error (position " + std::to_string(t.position) + "): " + expected +
+                      " expected, but " + found);
     }
 
     bool acceptWord(const char* word) {
@@ -68,9 +68,9 @@ private:
         if (!acceptSymbol(symbol)) fail(std::string("'") + symbol + "'");
     }
     std::string name() {
-        if (peek().kind != TokenKind::Identifier) fail("ad");
+        if (peek().kind != TokenKind::Identifier) fail("name");
         std::string text = lower(peek().text);
-        if (kReserved.count(text)) fail("ad");
+        if (kReserved.count(text)) fail("name");
         pos_++;
         return text;
     }
@@ -85,11 +85,11 @@ private:
     }
 
     int64_t integer(bool negative) {
-        if (peek().kind != TokenKind::Number) fail("sayı");
+        if (peek().kind != TokenKind::Number) fail("number");
         const std::string text = (negative ? "-" : "") + peek().text;
         int64_t value = 0;
         const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
-        if (result.ec != std::errc{}) throw DbError("sayı 64 bit sınırını aşıyor: " + text);
+        if (result.ec != std::errc{}) throw DbError("number exceeds the 64-bit range: " + text);
         pos_++;
         return value;
     }
@@ -98,7 +98,7 @@ private:
         if (acceptWord("null")) return Value{};
         if (acceptSymbol("-")) return integer(true);
         if (peek().kind == TokenKind::Number) return integer(false);
-        fail("değer");
+        fail("value");
     }
 
     Statement statement() {
@@ -128,7 +128,7 @@ private:
         if (acceptWord("begin")) return BeginStmt{};
         if (acceptWord("commit")) return CommitStmt{};
         if (acceptWord("rollback")) return RollbackStmt{};
-        fail("SQL komutu");
+        fail("SQL statement");
     }
 
     Statement createTable() {
@@ -140,15 +140,15 @@ private:
             ColumnDef column;
             column.name = name();
             for (const ColumnDef& other : s.columns)
-                if (other.name == column.name) throw DbError("sütun iki kez tanımlandı: " + column.name);
+                if (other.name == column.name) throw DbError("column defined twice: " + column.name);
             if (acceptWord("integer")) column.type = ColumnType::Integer;
             else if (acceptWord("text")) column.type = ColumnType::Text;
-            else fail("INTEGER veya TEXT");
+            else fail("INTEGER or TEXT");
             if (acceptWord("primary")) {
                 expectWord("key");
                 if (column.type != ColumnType::Integer)
-                    throw DbError("PRIMARY KEY yalnızca INTEGER sütunda kullanılabilir");
-                if (hasPrimaryKey) throw DbError("tabloda birden fazla PRIMARY KEY olamaz");
+                    throw DbError("PRIMARY KEY is allowed only on an INTEGER column");
+                if (hasPrimaryKey) throw DbError("a table cannot have more than one PRIMARY KEY");
                 column.primaryKey = hasPrimaryKey = true;
             }
             s.columns.push_back(column);
@@ -249,7 +249,7 @@ private:
         return e;
     }
 
-    // AND, OR'dan önce bağlanır; bu yüzden orExpr, andExpr'leri birleştirir.
+    // AND binds tighter than OR, so orExpr combines andExprs.
     ExprPtr orExpr() {
         ExprPtr left = andExpr();
         while (acceptWord("or")) left = combine(ExprKind::Or, std::move(left), andExpr());
@@ -262,13 +262,13 @@ private:
     }
     ExprPtr condition() {
         if (acceptSymbol("(")) {
-            if (++depth_ > kMaxDepth) throw DbError("koşulda çok fazla iç içe parantez var");
+            if (++depth_ > kMaxDepth) throw DbError("too many nested parentheses in condition");
             ExprPtr e = orExpr();
             expectSymbol(")");
             depth_--;
             return e;
         }
-        if (++conditions_ > kMaxConditions) throw DbError("koşulda çok fazla karşılaştırma var");
+        if (++conditions_ > kMaxConditions) throw DbError("too many comparisons in condition");
         ExprPtr left = operand();
         if (acceptWord("is")) {
             const bool negated = acceptWord("not");
@@ -282,7 +282,7 @@ private:
         else if (acceptSymbol("<")) op = CompareOp::Lt;
         else if (acceptSymbol(">=")) op = CompareOp::Ge;
         else if (acceptSymbol(">")) op = CompareOp::Gt;
-        else fail("karşılaştırma işareti");
+        else fail("comparison operator");
         ExprPtr e = combine(ExprKind::Compare, std::move(left), operand());
         e->op = op;
         return e;

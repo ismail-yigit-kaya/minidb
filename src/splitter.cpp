@@ -6,7 +6,7 @@ std::vector<std::string> StatementSplitter::feed(std::string_view line) {
     std::vector<std::string> statements;
     for (char c : line) {
         buffer_ += c;
-        // '' kaçışı durumu iki kez değiştirir, yani sonuçta metnin içinde kalırız.
+        // The '' escape toggles the state twice, so we end up still inside the string.
         if (c == '\'') inString_ = !inString_;
         if (c == ';' && !inString_) {
             if (!isBlank(buffer_)) statements.push_back(buffer_);

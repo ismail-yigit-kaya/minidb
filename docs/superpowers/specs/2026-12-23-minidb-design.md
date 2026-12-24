@@ -1,127 +1,125 @@
-# MiniDB: Tasarım
+# MiniDB: Design
 
-Durum: onaylandı ve uygulandı (2026-12-24). "MiniDB" geçici addır.
+Status: approved and implemented (2026-12-24). "MiniDB" is a working title.
 
-## Amaç
+## Purpose
 
-Bir bilgisayar mühendisliği öğrencisinin CV'sinde duracak, C++ ile sıfırdan yazılmış küçük bir SQL veritabanı. Veri yapıları, dosya sistemi, bellek yönetimi ve hata toleransı bilgisini çalışan bir programla göstermeli.
+A small SQL database written from scratch in C++, for a computer engineering student's CV. It should demonstrate knowledge of data structures, file systems, memory management and fault tolerance through a working program.
 
-**Çalışma biçimi (kullanıcının kararı):** Kodu Claude yazar. Her aşamadan sonra nasıl çalıştığını anlatır ve olası mülakat sorularını sorar.
+**Way of working (the user's decision):** Claude writes the code. After each stage it explains how the code works and asks likely interview questions.
 
-## Hedefler
+## Goals
 
-- Komut satırından SQL çalıştırmak, veriyi tek dosyada kalıcı tutmak
-- İndeksle aramanın tam taramadan hızlı olduğunu ölçümle göstermek
-- Çökmeden sonra onaylanmış (commit edilmiş) veriyi kaybetmemek ve bunu testle kanıtlamak
-- C++'ı az bilen birinin okuyup anlatabileceği sadelikte kod
+- Run SQL from the command line and keep the data in a single file
+- Show by measurement that index lookups are faster than full scans
+- Never lose committed data in a crash, and prove it with tests
+- Keep the code simple enough for someone with little C++ experience to read and explain
 
-## Kapsam dışı
+## Out of scope
 
-- Ağ sunucusu, kullanıcı ve yetki sistemi
-- Aynı anda birden fazla bağlantı veya işlem (transaction)
-- Tam SQL uyumluluğu: alt sorgu, GROUP BY, ALTER TABLE yok
+- Network server, users and permissions
+- More than one connection or transaction at a time
+- Full SQL compatibility: no subqueries, GROUP BY or ALTER TABLE
 
-**Başarısızlık sayılacak durum:** Program çalışsa bile sahibinin kodu mülakatta açıklayamaması.
+**What would count as failure:** the program works, but its owner cannot explain the code in an interview.
 
-## Yaklaşımlar
+## Approaches
 
-| Yaklaşım | Artısı | Eksisi |
+| Approach | Advantage | Drawback |
 |---|---|---|
-| **A. Tablo da indeks de B+ ağacı (SQLite tarzı)** | Tek veri yapısı iki işi görür, parça sayısı az | Ağaç kodu en baştan sağlam olmalı |
-| B. Ayrı veri dosyası + B+ ağacı indeksi (PostgreSQL tarzı) | Ders kitaplarına yakın | İki ayrı depolama yapısı gerekir |
-| C. LSM ağacı (RocksDB tarzı) | Yazma hızı yüksek | Arka planda birleştirme gerekir, SQL tarafı gölgede kalır |
+| **A. Tables and indexes are both B+ trees (SQLite style)** | One data structure does two jobs, few parts | The tree code must be solid from the start |
+| B. Separate heap file + B+ tree index (PostgreSQL style) | Close to textbooks | Needs two storage structures |
+| C. LSM tree (RocksDB style) | High write speed | Needs background compaction and overshadows the SQL side |
 
-**Seçim: A.** Claude'un seçimidir. En az parçayla en çok kavramı gösterir ve SQLite ile karşılaştırarak anlatması kolaydır.
+**Choice: A.** This was Claude's choice. It shows the most concepts with the fewest parts and is easy to explain by comparison with SQLite.
 
-## Kullanım örneği
-
-```
-minidb> CREATE TABLE ogrenci (id INTEGER PRIMARY KEY, ad TEXT, puan INTEGER);
-minidb> INSERT INTO ogrenci VALUES (1, 'Ayşe', 90), (2, 'Can', 75);
-minidb> SELECT ad FROM ogrenci WHERE puan > 80;
-Ayşe
-minidb> EXPLAIN SELECT * FROM ogrenci WHERE id = 1;
-PRIMARY KEY SEARCH ogrenci (id = 1)
-```
-
-## Mimari
+## Example
 
 ```
-SQL metni -> Lexer -> Parser -> Planlayıcı -> Yürütücü
-                                                |
-                                             B+ ağacı
-                                                |
-                                      Pager (sayfa önbelleği)
-                                         |            |
-                                    veri dosyası   WAL dosyası
+minidb> CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT, score INTEGER);
+minidb> INSERT INTO students VALUES (1, 'Alice', 90), (2, 'Bob', 75);
+minidb> SELECT name FROM students WHERE score > 80;
+Alice
+minidb> EXPLAIN SELECT * FROM students WHERE id = 1;
+PRIMARY KEY SEARCH students (id = 1)
 ```
 
-Her katman yalnızca altındakini kullanır ve tek başına test edilir.
+## Architecture
 
-### SQL kapsamı
+```
+SQL text -> Lexer -> Parser -> Planner -> Executor
+                                             |
+                                          B+ tree
+                                             |
+                                     Pager (page cache)
+                                        |          |
+                                    data file   WAL file
+```
+
+Each layer uses only the one below it and is tested on its own.
+
+### SQL coverage
 
 - `CREATE TABLE`, `DROP TABLE`, `CREATE INDEX`
 - `INSERT`, `UPDATE`, `DELETE`
-- `SELECT`: `WHERE` (karşılaştırma, `AND`, `OR`, `IS NULL`), `ORDER BY`, `LIMIT`, `COUNT(*)`, iki tablolu `INNER JOIN`
+- `SELECT`: `WHERE` (comparisons, `AND`, `OR`, `IS NULL`), `ORDER BY`, `LIMIT`, `COUNT(*)`, two-table `INNER JOIN`
 - `BEGIN`, `COMMIT`, `ROLLBACK`, `EXPLAIN`
-- Türler: `INTEGER` (64 bit), `TEXT` (UTF-8), `NULL`. Metinler bayt sırasına göre karşılaştırılır.
+- Types: `INTEGER` (64-bit), `TEXT` (UTF-8), `NULL`. Text is compared in byte order.
 
-`BEGIN` yoksa her komut kendi işlemidir. Hata veren komut hiçbir değişiklik bırakmaz. Açık bir işlem içinde hata olursa bütün işlem geri alınır.
+Without `BEGIN`, every statement is its own transaction. A failed statement leaves no changes. An error inside an open transaction rolls back the whole transaction.
 
-### B+ ağacı
+### B+ tree
 
-- Tablo ağacının anahtarı 64 bit tamsayıdır: varsa `INTEGER PRIMARY KEY`, yoksa otomatik satır numarası.
-- İkincil indeksin anahtarı `(değer, satır anahtarı)` ikilisidir, böylece tekrar eden değerler desteklenir.
-- Yapraklar birbirine bağlıdır, aralık taraması bu bağları izler.
-- Kodlanmış satır ve indeks anahtarı en fazla 900 bayttır, fazlası anlaşılır bir hatayla reddedilir. Taşma sayfası yoktur.
-- Silmede yalnızca tamamen boşalan sayfalar serbest listeye döner. Az dolu sayfalar birleştirilmez, README'de sınırlama olarak yazılır.
+- A table tree is keyed by a 64-bit integer: the `INTEGER PRIMARY KEY` if there is one, otherwise an automatic row number.
+- A secondary index is keyed by `(value, row key)`, which supports repeated values.
+- Leaves are linked, and range scans follow the links.
+- An encoded row or index key is at most 900 bytes; anything larger is rejected with a clear error. There are no overflow pages.
+- Deleting returns only completely empty pages to the free list. Underfull pages are not merged; the README lists this as a limitation.
 
 ### Pager
 
-- Sayfa boyutu 4096 bayttır. İlk sayfa format sürümünü, serbest listeyi ve katalog kökünü tutar.
-- Önbellek LRU ile çalışır.
-- Onaylanmamış değişiklik diske yazılmaz. Bir sayfa işlem içinde ilk kez değişirken eski hali bellekte saklanır, `ROLLBACK` onu geri koyar.
-- Bunun bedeli: bir işlemin değiştirdiği sayfalar önbelleğe sığmalıdır. Sığmazsa işlem hatayla geri alınır.
-- Dosya kilidi ikinci bir sürecin aynı veritabanını açmasını engeller.
+- Pages are 4096 bytes. The first page holds the format version, the free list and the catalog root.
+- The cache uses LRU eviction.
+- Uncommitted changes are never written to disk. When a page first changes in a transaction, its old content is kept in memory and `ROLLBACK` restores it.
+- The cost: the pages a transaction changes must fit in the cache. If they do not, the transaction fails and is rolled back.
+- A file lock prevents a second process from opening the same database.
 
-### WAL ve kurtarma
+### WAL and recovery
 
-1. `COMMIT`, değişen sayfaların tam halini sağlama toplamlarıyla WAL'a ekler, sonuna onay kaydı koyar ve diske zorlar (Windows `FlushFileBuffers`, Linux `fsync`). Komut ancak bundan sonra başarılı döner.
-2. Onaylanmış sayfalar veri dosyasına sonradan yazılabilir, WAL kopyası o sırada durur.
-3. Checkpoint, açık işlem yokken bütün onaylanmış sayfaları veri dosyasına yazar, dosyayı diske zorlar ve ancak ondan sonra WAL'ı sıfırlar.
-4. Açılışta WAL baştan okunur. Onay kaydı tam olan işlemler uygulanır, ilk bozuk veya yarım kayıtta durulur.
+1. `COMMIT` appends the full changed pages to the WAL with checksums, adds a commit record and syncs to disk (`FlushFileBuffers` on Windows, `fsync` on Linux). Only then does the statement succeed.
+2. Committed pages may be written to the data file later; the WAL copy stays in place meanwhile.
+3. With no transaction open, a checkpoint writes all committed pages to the data file, syncs it and only then resets the WAL.
+4. On open, the WAL is read from the start. Transactions with an intact commit record are applied, and reading stops at the first damaged or partial record.
 
-### Planlayıcı
+### Planner
 
-Kural tabanlıdır: birincil anahtar koşulu varsa ağaçta arama, indeksli sütunda koşul varsa indeks, yoksa tam tarama. `OR` içeren koşullarda tam tarama yapılır. `JOIN` iç içe döngüdür, sağ tabloda uygun anahtar varsa onu kullanır.
+Rule-based: a primary key condition uses a tree search, a condition on an indexed column uses the index, and anything else is a full scan. Conditions containing `OR` use a full scan. `JOIN` is a nested loop that uses a suitable key on the right table if there is one.
 
-## Test ve kanıt
+## Tests and evidence
 
-- Her katman için birim testleri
-- B+ ağacında rastgele işlemler, `std::map` ile karşılaştırma
-- WAL'ı her bayt konumundan kesip yeniden açma: sonuç her zaman onaylanmış bir durum olmalı
-- Yazma ve diske zorlama hatalarını taklit eden sahte dosya katmanı
-- Yazma sırasında süreci zorla kapatan demo. Bu elektrik kesintisini tek başına kanıtlamaz, o yüzden üstteki iki test de gereklidir.
-- Ölçümler: indeksli arama ile tam tarama, ayrıca aynı dayanıklılık ayarıyla SQLite. CV'ye yalnızca ölçülmüş sayılar girer.
+- Unit tests for every layer
+- Random operations on the B+ tree, compared with `std::map`
+- Cutting the WAL at any byte position and reopening: the result must always be a committed state
+- A fake file layer that simulates write and sync errors
+- A demo that kills the process while it writes. This alone does not prove safety against power loss, which is why the two tests above are also needed.
+- Benchmarks: index lookup against full scan, and SQLite with the same durability setting. Only measured numbers go on the CV.
 
-## Araçlar
+## Tools
 
-C++20, CMake, MSVC ve GCC. Testlerde doctest. GitHub Actions ile Windows ve Linux derlemesi. Veritabanının kendisi dış kütüphane kullanmaz.
+C++20, CMake, MSVC and GCC. doctest for tests. GitHub Actions builds on Windows and Linux. The database itself uses no external libraries.
 
-**Ön koşul:** Bu bilgisayardaki Visual Studio Build Tools kurulumu yarım. Windows SDK ve CMake eklenmeli, kurulum öncesinde ayrıca izin istenir.
+## Stages
 
-## Aşamalar
+Each stage ends with a working program, passing tests and a short explanation.
 
-Her aşama çalışan bir program, geçen testler ve kısa bir anlatımla biter.
+1. SQL parser and in-memory tables
+2. Pager and B+ tree, moving data to disk
+3. Transactions, WAL and crash recovery
+4. Secondary indexes, planner, `EXPLAIN`, `JOIN`
+5. Benchmarks, README, CI and crash demo
 
-1. SQL ayrıştırıcı ve bellekte çalışan tablolar
-2. Pager ve B+ ağacı, verinin diske taşınması
-3. İşlemler, WAL ve çökme kurtarması
-4. İkincil indeksler, planlayıcı, `EXPLAIN`, `JOIN`
-5. Ölçümler, README, CI ve çökme demosu
+The project is ready for a CV by the end of stage 3.
 
-3. aşamanın sonunda proje CV'ye konabilir durumdadır.
+## Left to the implementer
 
-## Uygulayana bırakılanlar
-
-Sınıf ve dosya adları, sayfa içi bayt düzeni, önbelleğin varsayılan boyutu, hata mesajları, checkpoint sıklığı.
+Class and file names, the byte layout inside pages, the default cache size, error messages and checkpoint frequency.

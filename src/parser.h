@@ -3,5 +3,5 @@
 
 #include "ast.h"
 
-// Tek bir SQL komutunu çözer. Sondaki ';' isteğe bağlıdır. Hatada DbError fırlatır.
+// Parses a single SQL statement. The trailing ';' is optional. Throws DbError on failure.
 Statement parse(std::string_view sql);

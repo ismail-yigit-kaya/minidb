@@ -13,7 +13,7 @@ bool inputIsConsole() {
     return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
 }
 
-// Windows konsolu std::cin ile Türkçe harfleri güvenilir vermez, bu yüzden UTF-16 okuyup çeviririz.
+// std::cin does not reliably return non-ASCII letters from the Windows console, so read UTF-16 and convert.
 static std::optional<std::string> readConsoleLine() {
     std::wstring wide;
     while (wide.empty() || wide.back() != L'\n') {
