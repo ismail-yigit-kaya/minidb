@@ -128,7 +128,7 @@ Result Database::execute(std::string_view sql) {
             if (!pager_->failed()) loadCatalog();
         }
         const std::string message = error.what();
-        throw DbError(wasOpen ? message + " (açık işlem geri alındı)" : message);
+        throw DbError(wasOpen && !pager_->failed() ? message + " (açık işlem geri alındı)" : message);
     }
 }
 
@@ -155,8 +155,8 @@ Result Database::createTable(const CreateTableStmt& s) {
         const ColumnDef& c = s.columns[i];
         if (c.primaryKey) t.primaryKey = i;
         definition.push_back(c.name);
-        definition.push_back(static_cast<int64_t>(c.type));
-        definition.push_back(int64_t{c.primaryKey});
+        definition.emplace_back(static_cast<int64_t>(c.type));
+        definition.emplace_back(int64_t{c.primaryKey});
     }
     catalog().put(s.table, encodeRow(definition));
     tables_[s.table] = std::move(t);

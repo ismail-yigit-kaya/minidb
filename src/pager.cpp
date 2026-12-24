@@ -155,10 +155,11 @@ void Pager::commit() {
         for (PageId id : changed_) pages.push_back({id, frames_.at(id).page.get()});
         try {
             wal_.commit(pages);
-        } catch (...) {
+        } catch (const std::exception& error) {
             // Kaydın diske ulaşıp ulaşmadığını bilemeyiz. Yeniden açılışta WAL karar verir.
             failed_ = true;
-            throw;
+            throw DbError(std::string("COMMIT sonucu belirsiz, veritabanını yeniden açıp kontrol edin: ") +
+                          error.what());
         }
         for (PageId id : changed_) {
             Frame& f = frames_.at(id);

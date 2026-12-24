@@ -1,0 +1,72 @@
+# MiniDB
+
+C++20 ile sıfırdan yazılmış küçük bir SQL veritabanı. Dış kütüphane kullanmaz: SQL ayrıştırıcı, B+ ağacı, sayfa önbelleği ve çökme kurtarması bu depodadır.
+
+```
+minidb> CREATE TABLE ogrenci (id INTEGER PRIMARY KEY, ad TEXT, puan INTEGER);
+Tamam
+minidb> INSERT INTO ogrenci VALUES (1, 'Ayşe', 90), (2, 'Can', 75);
+2 satır etkilendi
+minidb> SELECT ad FROM ogrenci WHERE puan > 80;
+ad
+Ayşe
+minidb> EXPLAIN SELECT * FROM ogrenci WHERE id = 1;
+plan
+PRIMARY KEY SEARCH ogrenci (id = 1)
+```
+
+## Özellikler
+
+- `CREATE TABLE`, `CREATE INDEX`, `DROP TABLE`, `INSERT`, `UPDATE`, `DELETE`
+- `SELECT`: `WHERE`, `AND`/`OR`, `IS NULL`, `ORDER BY`, `LIMIT`, `COUNT(*)`, iki tablolu `INNER JOIN`
+- `BEGIN`, `COMMIT`, `ROLLBACK`; hata veren komut hiçbir değişiklik bırakmaz
+- Write-ahead log ile çökme kurtarması
+- Birincil anahtarı ve indeksleri kullanan planlayıcı, `EXPLAIN`
+
+## Mimari
+
+```
+SQL metni -> Lexer -> Parser -> Planlayıcı -> Yürütücü (database.cpp)
+                                                 |
+                                              B+ ağacı (btree.cpp)
+                                                 |
+                                       Sayfa önbelleği (pager.cpp)
+                                          |                |
+                                     veri dosyası     WAL (wal.cpp)
+```
+
+Ayrıntılı anlatım: [docs/anlatim.md](docs/anlatim.md)
+
+## Derleme
+
+CMake 3.20+ ve C++20 destekleyen bir derleyici gerekir.
+
+```
+cmake -S . -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Çalıştırma: `minidb okul.db`. Dosya verilmezse veriler yalnızca bellekte tutulur. `.check` veritabanını denetler, `.exit` çıkar.
+
+## Dayanıklılık nasıl test ediliyor?
+
+- Sahte bir disk her yazma ve `fsync` işlemini kaydeder. Testler **her işlemden sonra** elektrik kesilmiş gibi yapar: sync edilmemiş yazmalar kaybolur, yarım kalır veya aradaki bir sektörü eksik yazılır. Veritabanı her seferinde onaylanmış bir duruma dönmek zorundadır.
+- WAL baytları tek tek bozulur, bozuk işlem uygulanmamalıdır.
+- `tools/crash_demo.py`, veri yazılırken gerçek programı zorla kapatır ve onaylanan satırların hepsini arar:
+
+```
+python tools/crash_demo.py <minidb programı>
+```
+
+## Ölçümler
+
+@OLCUM@
+
+## Sınırlar
+
+- Aynı anda tek süreç ve tek işlem çalışır, ağ sunucusu yoktur.
+- Bir satır (anahtarıyla) en fazla 900 bayttır.
+- Bir işlemin değiştirdiği sayfalar 32 MB'lık önbelleğe sığmalıdır. Bu, çok büyük tabloda `CREATE INDEX`, `DROP TABLE` ve koşulsuz `DELETE` için de geçerlidir.
+- Silmede yalnızca tamamen boşalan sayfalar geri kazanılır, az dolu sayfalar birleştirilmez.
+- `GROUP BY`, alt sorgu ve `ALTER TABLE` yoktur.

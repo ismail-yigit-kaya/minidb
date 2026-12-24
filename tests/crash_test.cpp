@@ -50,7 +50,7 @@ void apply(File& file, const Operation& op, size_t length) {
 }
 
 // İlk `cut` işlemden sonra elektrik kesilseydi: sync edilmiş işlemler kesin durur,
-// edilmemiş olanlar rastgele kaybolur veya yarım kalır.
+// edilmemiş olanlar rastgele kaybolur, yarım kalır veya aradaki sektörleri eksik yazılır.
 void crash(const Disk& disk, size_t cut, std::mt19937& random, File& data, File& wal) {
     size_t durable[2] = {0, 0};
     for (size_t i = 0; i < cut; i++)
@@ -63,6 +63,15 @@ void crash(const Disk& disk, size_t cut, std::mt19937& random, File& data, File&
             if (mode == 1) continue;
             if (mode == 2 && random() % 2) continue;
             if (mode == 2 && random() % 2 && length) length = random() % length;
+            if (mode == 2 && random() % 2) {
+                // Disk sektörleri sırasız yazabilir: bir sektör eski halinde (yeni yerse sıfır) kalır.
+                File& file = op.file == 0 ? data : wal;
+                const size_t hole = length ? random() % length / 512 * 512 : 0;
+                const size_t holeEnd = std::min(hole + 512, length);
+                file.write(op.offset, op.data.data(), hole);
+                file.write(op.offset + holeEnd, op.data.data() + holeEnd, length - holeEnd);
+                continue;
+            }
         }
         apply(op.file == 0 ? data : wal, op, length);
     }
@@ -159,6 +168,24 @@ TEST_CASE("çökme: WAL her bayttan kesilebilir") {
             Database recovered(std::move(data), std::move(wal));
             CHECK(contents(recovered).size() == (length == total ? 1u : 0u));
         }
+    }
+}
+
+TEST_CASE("çökme: WAL'da tek bir bozuk bayt işlemi geçersiz kılar") {
+    Disk disk;
+    Database db(std::make_unique<RecordingFile>(disk, 0), std::make_unique<RecordingFile>(disk, 1));
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    const size_t before = disk.log.size();
+    db.execute("INSERT INTO t VALUES (1)");
+    for (size_t at = 0; at < disk.log[before].data.size(); at += 13) {
+        auto data = std::make_unique<MemoryFile>(), wal = std::make_unique<MemoryFile>();
+        for (size_t i = 0; i < before; i++)
+            apply(disk.log[i].file == 0 ? static_cast<File&>(*data) : *wal, disk.log[i], disk.log[i].data.size());
+        Operation damaged = disk.log[before];
+        damaged.data[at] ^= 1;
+        apply(*wal, damaged, damaged.data.size());
+        Database recovered(std::move(data), std::move(wal));
+        CHECK(contents(recovered).empty());
     }
 }
 
