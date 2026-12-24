@@ -61,7 +61,21 @@ python tools/crash_demo.py <minidb programı>
 
 ## Ölçümler
 
-@OLCUM@
+100.000 satırlık tablo, saniyedeki işlem sayısı. Üç koşunun ortancası; Intel i7-12650H, Ubuntu (WSL2), GCC 15 `-O2`.
+
+| İş | MiniDB | SQLite 3.46 (Python'dan) |
+|---|---|---|
+| Birincil anahtarla arama | 716.000 | 289.000 |
+| İndeksle arama | 556.000 | 225.000 |
+| Tam tarama | 164 | 534 |
+| Tek işlemde toplu ekleme | 419.000 | 517.000 |
+| Her satırda ayrı `COMMIT` | 442 | 815 |
+
+- MiniDB'de indeksle arama, aynı sorgunun tam taramasından yaklaşık **3.400 kat** hızlıdır.
+- Arama satırlarından "SQLite'tan hızlı" sonucu çıkmaz: SQLite Python üzerinden çağrıldığı için her sorguya Python maliyeti eklenir. SQLite bu maliyete rağmen tam taramada yaklaşık 3, tekli `COMMIT`'te yaklaşık 2 kat hızlıdır.
+- İkisi de her `COMMIT`'i diske zorlar (SQLite: WAL kipi, `synchronous=FULL`).
+
+Yeniden ölçmek için: `minidb_bench <klasör>` ve `python bench/sqlite_compare.py <klasör>`.
 
 ## Sınırlar
 
