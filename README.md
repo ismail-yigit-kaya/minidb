@@ -47,6 +47,8 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+Windows'ta klasör yolunda Türkçe harf varsa `nmake` çalışmaz. "x64 Native Tools" komut istemini açıp ilk komuta `-G Ninja -DCMAKE_BUILD_TYPE=Release` ekleyin.
+
 Çalıştırma: `minidb okul.db`. Dosya verilmezse veriler yalnızca bellekte tutulur. `.check` veritabanını denetler, `.exit` çıkar.
 
 ## Dayanıklılık nasıl test ediliyor?

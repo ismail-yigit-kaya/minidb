@@ -1,6 +1,6 @@
 # MiniDB: Tasarım
 
-Durum: onay bekliyor. "MiniDB" geçici addır.
+Durum: onaylandı ve uygulandı (2026-12-24). "MiniDB" geçici addır.
 
 ## Amaç
 
