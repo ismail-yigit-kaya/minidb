@@ -84,3 +84,7 @@ To run them again: `minidb_bench <directory>` and `python bench/sqlite_compare.p
 - The pages changed by a transaction must fit in the 32 MB cache. This also applies to `CREATE INDEX`, `DROP TABLE` and an unconditional `DELETE` on very large tables.
 - Deleting reclaims only pages that become completely empty; underfull pages are not merged.
 - There is no `GROUP BY`, subquery or `ALTER TABLE` support.
+
+## License
+
+[MIT](LICENSE). The bundled test framework, [doctest](https://github.com/doctest/doctest), is also under the MIT license.
